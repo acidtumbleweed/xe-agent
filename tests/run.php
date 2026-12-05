@@ -1,0 +1,374 @@
+<?php
+
+/*
+ * xe-agent's tests: the real database in a temp folder, Claude answered by Claude::$transport. php tests/run.php
+ */
+
+use XeAgent\Agents;
+use XeAgent\ApiError;
+use XeAgent\Apps;
+use XeAgent\Claude;
+use XeAgent\Clock;
+use XeAgent\Db;
+use XeAgent\Effort;
+use XeAgent\Gateway;
+use XeAgent\Models;
+use XeAgent\Sse;
+use XeAgent\Usage;
+
+require __DIR__ . '/../vendor/autoload.php';
+
+$tmp = sys_get_temp_dir() . '/xe-agent-test-' . getmypid();
+@mkdir($tmp, 0700, true);
+register_shutdown_function(fn() => exec('rm -rf ' . escapeshellarg($tmp)));
+Clock::$zone = 'America/New_York';
+Clock::$now = strtotime('2026-12-05 15:00:00 UTC');
+
+$passed = 0;
+$failed = 0;
+function test(string $name, callable $fn): void
+{
+    global $passed, $failed;
+    try
+    {
+        $fn();
+        $passed++;
+        echo "ok   $name\n";
+    }
+    catch (\Throwable $e)
+    {
+        $failed++;
+        echo "FAIL $name\n     " . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ")\n";
+    }
+}
+function ok(bool $v, string $what = ''): void
+{
+    if (!$v)
+        throw new \RuntimeException("not true: $what");
+}
+function same(mixed $want, mixed $got, string $what = ''): void
+{
+    if ($want !== $got)
+        throw new \RuntimeException("$what\n     want " . json_encode($want) . "\n     got  " . json_encode($got));
+}
+function refused(callable $fn, string $type): ApiError
+{
+    try
+    {
+        $fn();
+    }
+    catch (ApiError $e)
+    {
+        same($type, $e->type, 'error type: ' . $e->getMessage());
+        return $e;
+    }
+    throw new \RuntimeException("not refused (wanted $type)");
+}
+
+/** A fresh world: database, keys, gateway. */
+function world(): Gateway
+{
+    global $tmp;
+    static $n = 0;
+    $n++;
+    $db = new Db("$tmp/w$n/agent.sqlite");
+    return new Gateway($db, new Apps($db), new Agents($db, "$tmp/w$n/keys.json"), new Usage($db));
+}
+
+/** Claude's streamed answer for $text with these token counts. */
+function sse(string $text, int $in = 100, int $out = 50, string $stop = 'end_turn'): string
+{
+    $e = fn($type, $data) => "event: $type\ndata: " . json_encode(['type' => $type] + $data) . "\n\n";
+    return $e('message_start', ['message' => ['id' => 'msg_1', 'model' => 'x', 'usage' => ['input_tokens' => $in, 'output_tokens' => 1]]])
+        . $e('content_block_start', ['index' => 0, 'content_block' => ['type' => 'thinking', 'thinking' => '']])
+        . $e('content_block_delta', ['index' => 0, 'delta' => ['type' => 'thinking_delta', 'thinking' => 'hmm']])
+        . $e('content_block_stop', ['index' => 0])
+        . "event: ping\ndata: {\"type\": \"ping\"}\n\n"
+        . $e('content_block_start', ['index' => 1, 'content_block' => ['type' => 'text', 'text' => '']])
+        . $e('content_block_delta', ['index' => 1, 'delta' => ['type' => 'text_delta', 'text' => substr($text, 0, 3)]])
+        . $e('content_block_delta', ['index' => 1, 'delta' => ['type' => 'text_delta', 'text' => substr($text, 3)]])
+        . $e('content_block_stop', ['index' => 1])
+        . $e('message_delta', ['delta' => ['stop_reason' => $stop], 'usage' => ['output_tokens' => $out]])
+        . $e('message_stop', []);
+}
+
+/** Every call Claude got: [key, body]. */
+$calls = [];
+/** What Claude answers, per key: a callable(body) => [status, text], else a plain answer. */
+$answers = [];
+Claude::$transport = function (array $body, string $key) use (&$calls, &$answers) {
+    $calls[] = [$key, $body];
+    $a = $answers[$key] ?? null;
+    return $a ? $a($body) : [200, sse('Hello there')];
+};
+
+function agent(Gateway $g, string $name, string $effort, float $budget, int $priority = 10, string $model = 'claude-opus-5-5', ?string $key = null): array
+{
+    return $g->agents->Save(['name' => $name, 'model' => $model, 'effort' => $effort, 'budget_usd' => $budget, 'priority' => $priority,
+        'key' => $key ?? 'sk-ant-' . str_pad(strtolower(preg_replace('/\W/', '', $name)), 30, 'x')]);
+}
+
+/** An allowed app. */
+function app(Gateway $g, string $slug = 'com.example.notes', array $tasks = []): array
+{
+    $hello = $g->Hello(['app' => $slug, 'name' => 'Notes', 'tasks' => $tasks], null);
+    $app = $g->apps->ByKey($hello['key']);
+    $g->apps->SetStatus($app['id'], 'allowed');
+    return $g->apps->Get($app['id']) + ['key' => $hello['key']];
+}
+
+$ask = fn(string $text = 'Hi') => ['messages' => [['role' => 'user', 'content' => $text]]];
+
+test('effort levels: the ladder steps down, strict stays', function () {
+    same(['high', 'medium', 'low'], Effort::Ladder('high', false));
+    same(['high'], Effort::Ladder('high', true));
+    same(['low'], Effort::Ladder('low', false));
+});
+
+test('costs: per million tokens, cache reads and writes, Haiku\'s long prompts', function () {
+    same(4_000_000 + 20_000_000, Models::Cost('claude-opus-5-5', 1_000_000, 1_000_000), 'Opus $4 + $20');
+    same(200_000 + 5_000_000, Models::Cost('claude-opus-5-5', 0, 0, 1_000_000, 1_000_000), 'cache read $0.20, write 1.25 × $4');
+    same(10 + 50, Models::Cost('claude-haiku-5-5', 100, 100), 'Haiku short');
+    same((int)ceil(200_000 * 0.5 + 100 * 2.5), Models::Cost('claude-haiku-5-5', 200_000, 100), 'Haiku long rate card');
+});
+
+test('the stream is put back together', function () {
+    $s = new Sse();
+    foreach (explode("\n", sse('Hello there', 120, 60)) as $line)
+        $s->Line($line);
+    $m = $s->Finish();
+    same('Hello there', $m['content'][1]['text']);
+    same('hmm', $m['content'][0]['thinking']);
+    same(['input_tokens' => 120, 'output_tokens' => 60], $m['usage']);
+    same('end_turn', $m['stop_reason']);
+    $cut = new Sse();
+    foreach (array_slice(explode("\n", sse('x')), 0, 10) as $line)
+        $cut->Line($line);
+    try { $cut->Finish(); $threw = false; } catch (\XeAgent\ProviderError $e) { $threw = $e->retry; }
+    ok($threw, 'a cut stream is an error worth retrying');
+});
+
+test('hello: a new app waits, gets a key, and its tasks are kept', function () use ($ask) {
+    $g = world();
+    agent($g, 'Opus high', 'high', 5);
+    $h = $g->Hello(['app' => 'com.example.notes', 'name' => 'Notes', 'tasks' => [['name' => 'summarize', 'effort' => 'low'], ['name' => 'rewrite', 'effort' => 'high', 'strict' => true]]], null);
+    same('pending', $h['status']);
+    ok(str_starts_with($h['key'], 'xa_') && $h['new'], 'a key');
+    same([['name' => 'rewrite', 'effort' => 'high', 'strict' => true, 'changed' => false], ['name' => 'summarize', 'effort' => 'low', 'strict' => false, 'changed' => false]], $h['tasks']);
+    $app = $g->apps->ByKey($h['key']);
+    refused(fn() => $g->Chat($app, ['task' => 'summarize'] + $ask()), 'pending');
+    $again = $g->Hello(['app' => 'com.example.notes', 'name' => 'Notes 2'], $h['key']);
+    ok(!isset($again['key']) && !$again['new'], 'with its key: no new key');
+    same('Notes 2', $g->apps->Get($app['id'])['name']);
+    $g->apps->SetStatus($app['id'], 'allowed');
+    $taken = $g->Hello(['app' => 'com.example.notes', 'name' => 'Imposter'], null);
+    ok(isset($taken['key']) && $taken['status'] === 'pending', 'without the key: a new key, and it waits again');
+    same(null, $g->apps->ByKey($h['key']), 'the old key stops working');
+    $g->apps->SetStatus($app['id'], 'blocked');
+    same('blocked', $g->Hello(['app' => 'com.example.notes', 'name' => 'Notes'], null)['status'], 'a blocked app stays blocked');
+    refused(fn() => $g->Hello(['app' => 'bad id!', 'name' => 'x'], null), 'bad_request');
+});
+
+test('chat: the request goes to the agent at its level, with its model and effort', function () use (&$calls, $ask) {
+    $g = world();
+    $calls = [];
+    agent($g, 'Opus low', 'low', 5, 10, 'claude-opus-5-5', 'sk-ant-low-aaaaaaaaaaaaaaaaaaaaaaa');
+    agent($g, 'Opus high', 'high', 5, 10, 'claude-opus-5-5', 'sk-ant-high-aaaaaaaaaaaaaaaaaaaaaa');
+    $app = app($g, 'com.example.notes', [['name' => 'rewrite', 'effort' => 'high']]);
+    $r = $g->Chat($app, ['task' => 'rewrite', 'system' => 'Be brief.'] + $ask());
+    same('Hello there', $r['text']);
+    same('end', $r['stop']);
+    same('Opus high', $r['agent']);
+    same('high', $r['effort']);
+    ok(!$r['stepped_down']);
+    [$key, $body] = $calls[0];
+    same('sk-ant-high-aaaaaaaaaaaaaaaaaaaaaa', $key);
+    same('claude-opus-5-5', $body['model']);
+    same(['effort' => 'high'], $body['output_config']);
+    same(['type' => 'adaptive'], $body['thinking']);
+    same(16000, $body['max_tokens'], 'the level\'s default room');
+    same('Be brief.', $body['system']);
+    same(true, $body['stream']);
+    same(round(Models::Cost('claude-opus-5-5', 100, 50) / 1e6, 6), $r['cost_usd']);
+    $row = $g->usage->Recent(1)[0];
+    same(['ok', Models::Cost('claude-opus-5-5', 100, 50), 'rewrite', 'high'], [$row['status'], $row['cost_micros'], $row['task'], $row['effort']]);
+});
+
+test('effort: the person\'s choice beats the request, the request beats the app\'s default', function () use (&$calls, $ask) {
+    $g = world();
+    foreach (Effort::LEVELS as $level)
+        agent($g, "Opus $level", $level, 5);
+    $app = app($g, 'com.example.notes', [['name' => 'caption', 'effort' => 'medium']]);
+    same('medium', $g->Chat($app, ['task' => 'caption'] + $ask())['effort'], 'the app\'s default');
+    same('xhigh', $g->Chat($app, ['task' => 'caption', 'effort' => 'xhigh'] + $ask())['effort'], 'the request\'s');
+    $task = $g->apps->Task($app['id'], 'caption');
+    $g->apps->SetTask($task['id'], 'low', null, null);
+    same('low', $g->Chat($app, ['task' => 'caption', 'effort' => 'xhigh'] + $ask())['effort'], 'the person\'s');
+    same('high', $g->Chat($app, ['task' => 'new-task', 'effort' => 'high'] + $ask())['effort'], 'an undeclared task is added');
+    same('high', $g->apps->Task($app['id'], 'new-task')['app_effort']);
+    refused(fn() => $g->Chat($app, ['task' => 'caption', 'effort' => 'huge'] + $ask()), 'bad_request');
+});
+
+test('lanes: priority first, then a level down; strict never steps down', function () use (&$answers, $ask) {
+    $g = world();
+    agent($g, 'High A', 'high', 0.40, 20);
+    agent($g, 'High B', 'high', 0.40, 10);
+    agent($g, 'Medium', 'medium', 5);
+    $app = app($g);
+    $g->apps->SetLimits($app['id'], 0, 0);
+    $app = $g->apps->Get($app['id']);
+    same('High B', $g->Chat($app, ['task' => 't', 'effort' => 'high'] + $ask())['agent'], 'lower priority number first');
+    // A high call can cost up to 16000 × $20/M = $0.32: B has $0.40 − one call's cost, so the next goes to A…
+    $r = $g->Chat($app, ['task' => 't', 'effort' => 'high'] + $ask());
+    same('High B', $r['agent'], 'B still has room for the worst case');
+    // Spend B's budget down.
+    $g->db->Exec("UPDATE requests SET cost_micros = 300000 WHERE agent_name = 'High B'");
+    same('High A', $g->Chat($app, ['task' => 't', 'effort' => 'high'] + $ask())['agent'], 'B is full: A');
+    $g->db->Exec("UPDATE requests SET cost_micros = 300000 WHERE agent_name = 'High A'");
+    $r = $g->Chat($app, ['task' => 't', 'effort' => 'high'] + $ask());
+    same(['Medium', 'medium', true], [$r['agent'], $r['effort'], $r['stepped_down']], 'both full: a level down');
+    $e = refused(fn() => $g->Chat($app, ['task' => 't', 'effort' => 'high', 'strict' => true] + $ask()), 'no_capacity');
+    ok(str_contains($e->getMessage(), 'High B has $0.'), 'says why: ' . $e->getMessage());
+    same(503, $e->status);
+    refused(fn() => $g->Chat($app, ['task' => 't', 'effort' => 'xhigh', 'strict' => true] + $ask()), 'no_capacity');
+    same('Medium', $g->Chat($app, ['task' => 't', 'effort' => 'max'] + $ask())['agent'], 'max steps down past empty levels');
+    // max_tokens decides the worst case: a small answer still fits A.
+    same('High A', $g->Chat($app, ['task' => 't', 'effort' => 'high', 'max_tokens' => 2000] + $ask())['agent'], 'a smaller max_tokens fits');
+});
+
+test('pinned agents: the person\'s pin, or the request\'s agent by name', function () use ($ask) {
+    $g = world();
+    agent($g, 'Opus high', 'high', 5);
+    $sonnet = agent($g, 'Sonnet low', 'low', 5, 10, 'claude-sonnet-5-5');
+    $app = app($g);
+    same('Sonnet low', $g->Chat($app, ['task' => 't', 'effort' => 'high', 'agent' => 'sonnet low'] + $ask())['agent'], 'by name');
+    refused(fn() => $g->Chat($app, ['task' => 't', 'agent' => 'Nobody'] + $ask()), 'bad_request');
+    $task = $g->apps->Task($app['id'], 't');
+    $g->apps->SetTask($task['id'], null, null, $sonnet['id']);
+    same('Sonnet low', $g->Chat($app, ['task' => 't', 'effort' => 'high'] + $ask())['agent'], 'the pin');
+    $g->agents->SetEnabled($sonnet['id'], false);
+    refused(fn() => $g->Chat($app, ['task' => 't'] + $ask()), 'no_capacity');
+});
+
+test('app limits: spending and requests per day, refused before anything is sent', function () use (&$calls, $ask) {
+    $g = world();
+    agent($g, 'Haiku', 'low', 5, 10, 'claude-haiku-5-5');
+    $app = app($g);
+    $g->apps->SetLimits($app['id'], '0.01', 2);
+    $app = $g->apps->Get($app['id']);
+    $g->Chat($app, ['task' => 't', 'effort' => 'low'] + $ask());
+    $g->Chat($app, ['task' => 't', 'effort' => 'low'] + $ask());
+    $n = count($calls);
+    $e = refused(fn() => $g->Chat($app, ['task' => 't', 'effort' => 'low'] + $ask()), 'app_limit');
+    same(429, $e->status);
+    same($n, count($calls), 'nothing sent');
+    same('refused', $g->usage->Recent(1)[0]['status'], 'the refusal is in the activity');
+    $g->apps->SetLimits($app['id'], '0.000001', 0);
+    $app = $g->apps->Get($app['id']);
+    refused(fn() => $g->Chat($app, ['task' => 't', 'effort' => 'low'] + $ask()), 'app_limit');
+    $status = $g->Status($app);
+    ok($status['limit_reached'], 'status says so');
+    same(true, $status['levels']['low']);
+    same(false, $status['levels']['high']);
+});
+
+test('a running call holds money: two at once can\'t overspend', function () use ($ask) {
+    $g = world();
+    $a = agent($g, 'Opus high', 'high', 0.50);
+    $app = app($g);
+    // A call that's out: it holds its worst case.
+    $g->db->Exec("INSERT INTO requests (app_id, task, agent_id, agent_name, model, asked_effort, effort, status, reserved_micros, day, started_at) VALUES (?, 't', ?, 'Opus high', 'claude-opus-5-5', 'high', 'high', 'running', 320000, ?, ?)",
+        [$app['id'], $a['id'], Clock::Today(), Clock::Stamp()]);
+    refused(fn() => $g->Chat($app, ['task' => 't', 'effort' => 'high'] + $ask()), 'no_capacity');
+    // A worker that died hours ago stops holding it.
+    $g->db->Exec("UPDATE requests SET started_at = ? WHERE status = 'running'", [Clock::Stamp(Clock::Now() - 3 * 3600)]);
+    same('Opus high', $g->Chat($app, ['task' => 't', 'effort' => 'high'] + $ask())['agent']);
+});
+
+test('budgets start again at local midnight', function () use ($ask) {
+    $g = world();
+    agent($g, 'Opus high', 'high', 0.50);
+    $app = app($g);
+    $g->Chat($app, ['task' => 't', 'effort' => 'high'] + $ask());
+    $g->db->Exec("UPDATE requests SET cost_micros = 490000");
+    refused(fn() => $g->Chat($app, ['task' => 't', 'effort' => 'high'] + $ask()), 'no_capacity');
+    $save = Clock::$now;
+    Clock::$now = Clock::Midnight() + 60;
+    same('Opus high', $g->Chat($app, ['task' => 't', 'effort' => 'high'] + $ask())['agent']);
+    same(2, count($g->usage->Days(2, 'app_id', $app['id'])));
+    Clock::$now = $save;
+});
+
+test('failover: an overloaded or broken agent hands over; a bad request doesn\'t', function () use (&$answers, &$calls, $ask) {
+    $g = world();
+    $a = agent($g, 'First', 'medium', 5, 10, 'claude-opus-5-5', 'sk-ant-first-aaaaaaaaaaaaaaaaaaaaa');
+    agent($g, 'Second', 'medium', 5, 20, 'claude-sonnet-5-5', 'sk-ant-second-aaaaaaaaaaaaaaaaaaaa');
+    $app = app($g);
+    $answers['sk-ant-first-aaaaaaaaaaaaaaaaaaaaa'] = fn() => [529, '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'];
+    same('Second', $g->Chat($app, ['task' => 't'] + $ask())['agent'], 'overloaded → the next');
+    $answers['sk-ant-first-aaaaaaaaaaaaaaaaaaaaa'] = fn() => [401, '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}'];
+    same('Second', $g->Chat($app, ['task' => 't'] + $ask())['agent'], 'a bad key → the next');
+    same('invalid x-api-key', $g->agents->Get($a['id'])['last_error'], 'the agent shows the problem');
+    $answers['sk-ant-first-aaaaaaaaaaaaaaaaaaaaa'] = fn() => [400, '{"type":"error","error":{"type":"invalid_request_error","message":"bad image"}}'];
+    $n = count($calls);
+    $e = refused(fn() => $g->Chat($app, ['task' => 't'] + $ask()), 'bad_request');
+    same($n + 1, count($calls), 'not tried twice');
+    same(422, $e->status);
+    $answers = [];
+    $g->Chat($app, ['task' => 't'] + $ask());
+    same(null, $g->agents->Get($a['id'])['last_error'], 'cleared once it works');
+});
+
+test('structured answers, refusals, pictures, and what apps must send', function () use (&$answers, &$calls, $ask) {
+    $g = world();
+    agent($g, 'Opus', 'medium', 5, 10, 'claude-opus-5-5', 'sk-ant-opus-aaaaaaaaaaaaaaaaaaaaaaa');
+    $app = app($g);
+    $answers['sk-ant-opus-aaaaaaaaaaaaaaaaaaaaaaa'] = fn() => [200, sse('{"title":"Hi"}')];
+    $schema = ['type' => 'object', 'properties' => ['title' => ['type' => 'string']], 'required' => ['title'], 'additionalProperties' => false];
+    $r = $g->Chat($app, ['task' => 't', 'schema' => $schema] + $ask());
+    same(['title' => 'Hi'], $r['data']);
+    same(['type' => 'json_schema', 'schema' => $schema], end($calls)[1]['output_config']['format']);
+    $answers['sk-ant-opus-aaaaaaaaaaaaaaaaaaaaaaa'] = fn() => [200, sse('', 10, 0, 'refusal')];
+    same(['', 'refusal'], [($r = $g->Chat($app, ['task' => 't'] + $ask()))['text'], $r['stop']]);
+    $answers = [];
+    $png = base64_encode(str_repeat('x', 300000));
+    $g->Chat($app, ['task' => 't', 'messages' => [['role' => 'user', 'content' => [['type' => 'image', 'media_type' => 'image/png', 'data' => $png], ['type' => 'text', 'text' => 'What is this?']]]]]);
+    same(['type' => 'base64', 'media_type' => 'image/png', 'data' => $png], end($calls)[1]['messages'][0]['content'][0]['source']);
+    ok(Gateway::EstimateTokens(Gateway::Body(['messages' => [['role' => 'user', 'content' => [['type' => 'image', 'media_type' => 'image/png', 'data' => $png]]]]])) < 3000, 'a picture counts as ~2000 tokens, not its bytes');
+    refused(fn() => $g->Chat($app, ['task' => 't', 'messages' => [['role' => 'assistant', 'content' => 'x']]]), 'bad_request');
+    refused(fn() => $g->Chat($app, ['task' => 't', 'messages' => [['role' => 'user', 'content' => [['type' => 'image', 'media_type' => 'image/bmp', 'data' => 'AA==']]]]]), 'bad_request');
+    refused(fn() => $g->Chat($app, ['task' => 'Bad Name'] + $ask()), 'bad_request');
+    refused(fn() => $g->Chat($app, ['task' => 't', 'schema' => ['type' => 'string']] + $ask()), 'bad_request');
+});
+
+test('agents: keys stay in a private file, never in the database or the list', function () {
+    global $tmp;
+    $g = world();
+    $a = agent($g, 'Opus', 'high', 2, 10, 'claude-opus-5-5', 'sk-ant-secret-key-aaaaaaaaaaaaaaaaaa');
+    same('aaaa', $a['key_hint']);
+    ok(!str_contains(json_encode($g->agents->List()), 'secret'), 'not in the list');
+    $files = glob("$tmp/w*/keys.json");
+    $file = end($files);
+    same('600', substr(sprintf('%o', fileperms($file)), -3));
+    $g->agents->Save(['name' => 'Opus', 'model' => 'claude-opus-5-5', 'effort' => 'low', 'budget_usd' => '3.5'], $a['id']);
+    same('sk-ant-secret-key-aaaaaaaaaaaaaaaaaa', $g->agents->Key($a['id']), 'kept when not given');
+    same(3_500_000, $g->agents->Get($a['id'])['budget_micros']);
+    foreach ([['name' => ''], ['model' => 'gpt'], ['effort' => 'turbo'], ['budget_usd' => '0'], ['name' => 'Opus', 'key' => 'nope']] as $bad)
+    {
+        try
+        {
+            $g->agents->Save($bad + ['name' => 'Other', 'model' => 'claude-opus-5-5', 'effort' => 'low', 'budget_usd' => 1, 'key' => 'sk-ant-aaaaaaaaaaaaaaaaaaaaaaaaaaaa']);
+            throw new \RuntimeException('accepted ' . json_encode($bad));
+        }
+        catch (\InvalidArgumentException) { }
+    }
+    $b = agent($g, 'Second', 'low', 1);
+    $c = agent($g, 'Third', 'low', 1);
+    $g->agents->Move($c['id'], -1);
+    same(['Third', 'Second'], array_column(array_values(array_filter($g->agents->List(), fn($x) => $x['effort'] === 'low' && $x['name'] !== 'Opus')), 'name'));
+    $g->agents->Delete($a['id']);
+    same(null, $g->agents->Key($a['id']));
+});
+
+echo "\n$passed passed, $failed failed\n";
+exit($failed ? 1 : 0);

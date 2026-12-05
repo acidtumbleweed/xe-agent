@@ -1,0 +1,111 @@
+# xe-agent
+
+One local gateway for your apps' AI requests. Your apps ask xe-agent; xe-agent decides which of **your** agents
+answers, at what effort, within the budgets and limits you set. Apps never see your API keys, models or budgets.
+
+- **Local only.** It's tied to your OS user: no accounts, no sign-in, nothing listening on the network. The only
+  thing it talks to outside your computer is the AI provider of each agent (Anthropic, for Claude).
+- **Always there.** It starts when you log in and lives in the tray (closing the window keeps it running; Quit from
+  the tray stops it). Where the desktop has no tray, the window stays open, minimised.
+- **Agents** = a model + an API key + an **effort level** + a **daily budget** (its pool). You can have several of
+  the same model: "Opus, deep" at high effort with $5 a day, "Opus, everyday" at medium with $3, "Haiku, quick" at
+  low with $0.50, and a backup in the same lane.
+- **Apps** appear when they first say hello and wait until you allow them. Each has daily limits (spending and
+  requests) and a list of **tasks** ("caption", "suggest-edit"…), each with the effort the app thinks it needs,
+  which you can change per task.
+
+It's a [phpxe-desktop](https://github.com/acidtumbleweed/phpxe-desktop) app (PHP 8.2, SQLite, a plain-JS page).
+
+## How a request is routed
+
+A request names a task, and may ask for an effort level.
+
+1. **Effort**: your choice for the task, else the request's `effort`, else the app's default for the task, else
+   medium.
+2. **Agents to try**: your pinned agent for the task (or the request's `agent` by name), else the agents at that
+   effort level in priority order, then (unless the task is strict: "Refuse" in the window, `strict` from the app)
+   the level below, and so on down to low.
+3. Each candidate needs room in its **daily budget** for the most this call can cost (the prompt + `max_tokens` at
+   its model's price). The call also has to fit the **app's** daily limits. That amount is held while the call is out,
+   so two apps can't overspend one pool together, and replaced by what it really cost when the answer comes.
+4. If an agent fails on its side (overloaded, rate limited, a bad key, no credit), the next candidate answers.
+5. Nobody has room → the app gets `no_capacity` (or `app_limit`) with the reason and when budgets start again
+   (midnight, your time).
+
+Effort levels, lowest first: `low`, `medium`, `high`, `xhigh`, `max`. When an app doesn't send `max_tokens`, the
+level decides: 4096, 8192, 16000, 32000, 64000.
+
+## For app makers
+
+xe-agent offers `/v1/` through phpxe-desktop's **local API**: a running xe-agent advertises its address and a secret
+for this run in `$XDG_RUNTIME_DIR/phpxe-desktop/services/com.acidtumbleweed.xeagent.json` (readable only by your
+user). Every request carries `X-Phpxe-Secret` (the advert's secret) and, after the hello, `X-Xe-Agent-Key` (your
+app's own key). Requests with an `Origin` header (web pages) are refused.
+
+From PHP, copy [`client/XeAgent.php`](client/XeAgent.php) into your app:
+
+```php
+use XeAgent\Client\XeAgent;
+use XeAgent\Client\XeAgentError;
+
+$ai = XeAgent::Connect('com.example.notes', 'Notes', [
+    ['name' => 'summarize', 'label' => 'Summarize a note', 'effort' => 'low'],
+    ['name' => 'rewrite', 'label' => 'Rewrite in another tone', 'effort' => 'high', 'strict' => true],
+], Desktop::DataDir() . '/xe-agent.key');
+
+if ($ai === null) { /* xe-agent isn't running: hide the AI features */ }
+
+try {
+    $r = $ai->Ask('summarize', $note, ['system' => 'Summarize in two sentences.']);
+    echo $r['text'];
+} catch (XeAgentError $e) {
+    // $e->type: pending | blocked | app_limit | no_capacity | bad_request | provider_error | unavailable
+}
+
+$tags = $ai->Ask('tags', 'Tag this photo.', [
+    'images' => ['/path/photo.jpg'],
+    'schema' => ['type' => 'object', 'properties' => ['tags' => ['type' => 'array', 'items' => ['type' => 'string']]],
+                 'required' => ['tags'], 'additionalProperties' => false],
+])['data']['tags'];
+```
+
+### The API
+
+| | |
+|---|---|
+| `POST /v1/hello` | `{app, name, description?, tasks: [{name, label?, description?, effort?, strict?}]}` → `{app, status, tasks, key?}`. Say it at every start (it keeps your tasks current). `key` comes only when one is issued: keep it. Without your key (lost, or someone else using your id) a new key is issued and the app waits for the person again. |
+| `GET /v1/status` | `{status, limit_reached, requests_today, tasks: [{name, effort, strict, changed}], levels: {low: bool, …}, resets_at}`: which effort levels have room right now. |
+| `POST /v1/chat` | `{task, messages: [{role, content}], system?, schema?, max_tokens?, effort?, strict?, agent?}` → `{id, text, data?, stop, effort, asked_effort, stepped_down, agent, usage: {input_tokens, output_tokens}, cost_usd}`. `content` is text or a list of `{type: "text", text}` / `{type: "image", media_type, data}` (base64 JPEG, PNG, GIF, WebP). The last message is the user's. With `schema` (a JSON schema of an object) the answer is that JSON, parsed in `data`. `stop`: `end`, `max_tokens` (cut short) or `refusal` (the model declined; `text` is empty). |
+
+Errors are `{error: {type, message, resets_at?}}` with a status: `unknown_app` 401, `pending` / `blocked` 403,
+`bad_request` 422, `app_limit` 429, `no_capacity` 503, `provider_error` 502.
+
+## Working on it
+
+```bash
+composer install
+composer build                      # pages/ + components/ → build/
+composer test                       # tests/run.php: routing, budgets, limits, failover, keys (no network)
+XEAGENT_DATA=/tmp/xa XEAGENT_OPEN_API=1 XEAGENT_FAKE_CLAUDE=1 PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8190 -t public
+phpxe-desktop run .                 # as the desktop app
+```
+
+`XEAGENT_OPEN_API=1` lets `/v1/` through without the local API's secret, and `XEAGENT_FAKE_CLAUDE=1` answers with
+made-up replies and accepts any `sk-ant-…` key. Both work only outside phpxe-desktop.
+
+Releases: push a tag `v<version>` (the same as `phpxe-desktop.json`'s version); GitHub Actions builds and signs the
+file (`.github/workflows/release.yml`, `bin/release.sh`).
+
+## Where things are
+
+| Path | |
+|---|---|
+| `public/index.php` | The front controller: `/v1` for apps, `/api` for the window, the page. |
+| `src/Gateway.php` | The `/v1` API: hello, status, chat; routing by effort, holding budgets, failover. |
+| `src/Agents.php`, `src/Models.php`, `src/Effort.php` | Agents (keys in `keys.json`, 0600), models and prices, effort levels. |
+| `src/Apps.php` | Apps, their keys, status, limits and tasks. |
+| `src/Usage.php` | What was spent, per day (your time zone, `src/Clock.php`). |
+| `src/Claude.php`, `src/Sse.php`, `src/ProviderError.php` | The Claude API (streamed, raw HTTP). |
+| `src/Db.php` | SQLite (`agent.sqlite` in the data folder). |
+| `pages/`, `components/`, `public/js/agent.js`, `public/app.css` | The window. |
+| `client/XeAgent.php` | The client for PHP apps. |

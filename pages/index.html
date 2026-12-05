@@ -1,0 +1,48 @@
+<layout title="xe-agent" script="agent">
+<div class="app">
+    <aside class="side">
+        <h1 class="brand"><img src="/icon.png" alt="" width="26" height="26"> xe-agent</h1>
+        <nav class="nav">
+            <button type="button" data-view="overview">Overview</button>
+            <button type="button" data-view="agents">Agents</button>
+            <button type="button" data-view="activity">Activity</button>
+            <button type="button" data-view="settings">Settings</button>
+        </nav>
+        <h3 class="side-head">Apps</h3>
+        <ul class="apps" data-apps><li class="muted small">Reading…</li></ul>
+        <p class="small muted side-foot" data-reset></p>
+    </aside>
+
+    <main class="main" data-main></main>
+
+    <div class="modal" data-agent-dialog hidden>
+        <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="agent-title" data-agent-form>
+            <header>
+                <h2 id="agent-title" data-agent-title>New agent</h2>
+                <button type="button" class="close" data-close aria-label="Close">✕</button>
+            </header>
+            <div class="dialog-body">
+                <label class="field">Name <input name="name" maxlength="60" required placeholder="Opus, high effort"></label>
+                <div class="row2">
+                    <label class="field">Model <select name="model" data-models></select></label>
+                    <label class="field">Effort <select name="effort" data-levels></select></label>
+                </div>
+                <div class="row2">
+                    <label class="field">Daily budget (US $) <input name="budget_usd" inputmode="decimal" required placeholder="5.00"></label>
+                    <label class="field check"><input type="checkbox" name="enabled" checked> Working</label>
+                </div>
+                <label class="field">Anthropic API key <input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" data-key></label>
+                <p class="small muted" data-key-note>From console.anthropic.com → API keys. It stays on this computer, in a file only you can read, and is only ever sent to Anthropic.</p>
+                <p class="small muted" data-price></p>
+            </div>
+            <footer>
+                <span class="small bad-text" data-agent-error></span>
+                <button type="button" data-close>Cancel</button>
+                <button type="submit" class="primary">Save</button>
+            </footer>
+        </form>
+    </div>
+
+    <div class="toast" data-toast hidden></div>
+</div>
+</layout>

@@ -1,0 +1,39 @@
+{
+    "id": "com.acidtumbleweed.xeagent",
+    "name": "xe-agent",
+    "version": "0.1.0",
+    "description": "One local gateway for your apps' AI requests: your agents, their daily budgets, and what each app may use.",
+    "docroot": "public",
+    "entry": "public/index.php",
+    "start": "/",
+    "php": {
+        "version": ">=8.2",
+        "extensions": ["sqlite3", "json", "mbstring", "openssl"],
+        "ini": { "memory_limit": "256M", "max_execution_time": "0", "default_socket_timeout": "300" },
+        "workers": 12
+    },
+    "window": {
+        "width": 1180,
+        "height": 800,
+        "minWidth": 820,
+        "minHeight": 540,
+        "icon": "icon.png",
+        "background": "#15171b"
+    },
+    "background": { "tray": true, "autostart": true },
+    "localApi": ["/v1/"],
+    "build": {
+        "mode": "bundled",
+        "protect": "pack",
+        "before": ["vendor/bin/phpxe build pages build --config=phpxe.json --format=php"],
+        "exclude": ["*.md", "tests/", "pages/", "composer.lock", "storage/", "dist/", "bin/release.sh", "client/"]
+    },
+    "dev": {
+        "watch": ["pages", "components", "src", "public"],
+        "run": ["vendor/bin/phpxe build pages build --config=phpxe.json --format=php"]
+    },
+    "install": {
+        "prompt": true,
+        "categories": ["Utility"]
+    }
+}
