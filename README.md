@@ -14,6 +14,13 @@ answers, at what effort, within the budgets and limits you set. Apps never see y
   requests) and a list of **tasks** ("caption", "suggest-edit"…), each with the effort the app thinks it needs,
   which you can change per task.
 
+![Today: what was spent, and the agents in their effort lanes](docs/screenshots/overview.png)
+
+| | |
+|---|---|
+| ![Agents by effort level, in priority order](docs/screenshots/agents.png) | ![An app's limits and tasks: the effort each runs at is yours to change](docs/screenshots/app.png) |
+| ![Every request: which agent answered, at what effort, what it cost](docs/screenshots/activity.png) | ![In the dark](docs/screenshots/overview-dark.png) |
+
 It's a [phpxe-desktop](https://github.com/acidtumbleweed/phpxe-desktop) app (PHP 8.2, SQLite, a plain-JS page).
 
 ## How a request is routed
