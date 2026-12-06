@@ -21,9 +21,14 @@ use Phpxe\Desktop\LocalApi;
  * `costly`: then the person approves each request in xe-agent's own window, choosing its effort, and Ask() waits for
  * them (up to 5 minutes). Say what the request will do in `summary`: it's what they read there.
  *
+ * The drive vault: VaultSave()/VaultLoad() keep things (a backup of the app's settings, say) in the encrypted vault on
+ * the person's removable drive, shared by every xe app; the person types its password in xe-agent's window each time.
+ * The app sees only its own items, never a password.
+ *
  * Errors come as XeAgentError with the `type` programs act on: pending (the person hasn't allowed the app yet),
  * blocked, rejected (the person said no to this request), not_confirmed (nobody answered in time), app_limit /
- * no_capacity (try tomorrow: resets_at), bad_request, provider_error, unavailable.
+ * no_capacity (try tomorrow: resets_at), bad_request, provider_error, unavailable; the vault's also not_found, no_drive,
+ * drive_error, too_large.
  */
 final class XeAgent
 {
@@ -88,6 +93,43 @@ final class XeAgent
         unset($opts['images']);
         return self::Call($this->api, 'POST', '/v1/chat', ['task' => $task, 'messages' => $messages] + $opts, $this->key);
     }
+
+    // region the drive vault
+
+    /** The drives plugged in: [{path, name, writable, vault}]. */
+    public function VaultDrives(): array
+    {
+        return self::Call($this->api, 'GET', '/v1/vault/drives', null, $this->key)['drives'] ?? [];
+    }
+
+    /** This app's items in the vaults plugged in (or on one drive): [{drive, drive_name, name, label, saved, bytes, locked}]. */
+    public function VaultList(?string $drive = null): array
+    {
+        return self::Call($this->api, 'POST', '/v1/vault/list', $drive === null ? [] : ['drive' => $drive], $this->key)['items'] ?? [];
+    }
+
+    /**
+     * Saves $data as this app's item $name (letters, digits, . _ -) in the vault on a drive. It waits while the person
+     * picks the drive and types the vault's password in xe-agent's window (up to 5 minutes). $opts: label (what the
+     * person reads), drive (a path from VaultDrives), protect (ask for a password of its own too).
+     * @return array {drive, name, label, saved, bytes, locked}
+     */
+    public function VaultSave(string $name, string $data, array $opts = []): array
+    {
+        return self::Call($this->api, 'POST', '/v1/vault/save', ['name' => $name, 'data' => base64_encode($data)] + $opts, $this->key)['saved'];
+    }
+
+    /** Loads this app's item $name (the person opens the vault in xe-agent's window): {data, name, label, saved, bytes, locked, drive}. */
+    public function VaultLoad(string $name, ?string $drive = null): array
+    {
+        $r = self::Call($this->api, 'POST', '/v1/vault/load', ['name' => $name] + ($drive === null ? [] : ['drive' => $drive]), $this->key);
+        $r['data'] = base64_decode((string)($r['data'] ?? ''), true);
+        if ($r['data'] === false)
+            throw new XeAgentError('unavailable', 'xe-agent sent back something that isn\'t base64.');
+        return $r;
+    }
+
+    // endregion
 
     private static function Image(string|array $img): array
     {

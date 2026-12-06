@@ -9,7 +9,7 @@ namespace XeAgent;
  */
 final class Db
 {
-    public const VERSION = 2;
+    public const VERSION = 3;
     private \SQLite3 $db;
 
     public function __construct(string $file)
@@ -129,6 +129,29 @@ final class Db
                     decided_at TEXT
                 );
                 CREATE INDEX IF NOT EXISTS approvals_status ON approvals (status);
+                SQL);
+        }
+        if ($have < 3)
+        {
+            // Apps' requests to save to or load from the drive vault, waiting for the person's password (VaultDesk).
+            $this->db->exec(<<<SQL
+                CREATE TABLE IF NOT EXISTS vault_requests (
+                    id INTEGER PRIMARY KEY,
+                    app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+                    kind TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    bytes INTEGER NOT NULL DEFAULT 0,
+                    protect INTEGER NOT NULL DEFAULT 0,
+                    drive TEXT NOT NULL DEFAULT '',
+                    public_key TEXT NOT NULL,
+                    sealed TEXT,
+                    status TEXT NOT NULL DEFAULT 'waiting',
+                    window TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    decided_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS vault_requests_status ON vault_requests (status);
                 SQL);
         }
         $this->db->exec('PRAGMA user_version = ' . self::VERSION);

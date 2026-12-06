@@ -59,6 +59,24 @@ minutes, then it's refused as not confirmed.
 Effort levels, lowest first: `low`, `medium`, `high`, `xhigh`, `max`. When an app doesn't send `max_tokens`, the
 level decides: 4096, 8192, 16000, 32000, 64000.
 
+## The drive vault
+
+One encrypted vault on a removable drive that every xe app can keep things in: a backup of an app's settings to move
+to another computer, keys, anything. xe-agent is the bridge: an app asks to save or load one of its items, and
+xe-agent opens a window of its own (always on top) where you pick the drive and type the vault's **one password**. An
+item can have a **password of its own** too; opening it then needs both. The app never sees a password, the vault's
+key or another app's items, and you're asked every time.
+
+**Drive vault** in the window lists the drives plugged in (under `/run/media` and `/media`) and, on each vault, every
+app's items (delete one with the password, and its own when it has one). Make a vault there, or let the first app that
+saves make one; change its password there (the items stay as they are).
+
+On the drive it's a folder `xe-vault/`: `vault.json` holds the vault's random key locked with your password
+(Argon2id + XSalsa20-Poly1305), and each app's items are `xe-vault/<app>/<name>.xev` (XChaCha20-Poly1305, its name,
+label, date and size bound to it as clear facts). Names, dates and sizes can be read without the password; what's
+inside can't. Nothing keeps a password anywhere; the key reaches the app's waiting call sealed to a one-off key of
+that call (`sodium_crypto_box_seal`), so it's never on xe-agent's disk either.
+
 ## For app makers
 
 xe-agent offers `/v1/` through phpxe-desktop's **local API**: a running xe-agent advertises its address and a secret
@@ -100,9 +118,13 @@ $tags = $ai->Ask('tags', 'Tag this photo.', [
 | `POST /v1/hello` | `{app, name, description?, tasks: [{name, label?, description?, effort?, strict?, needs?, costly?}]}` (`needs`: a list of abilities, `vision` / `schema`; `costly`: always ask the person first) → `{app, status, tasks, key?}`. Say it at every start (it keeps your tasks current). `key` comes only when one is issued: keep it. Without your key (lost, or someone else using your id) a new key is issued and the app waits for the person again. |
 | `GET /v1/status` | `{status, limit_reached, requests_today, tasks: [{name, effort, strict, changed}], levels: {low: bool, …}, abilities: {vision: bool, schema: bool}, resets_at}`: which effort levels have room right now and which abilities some agent offers. |
 | `POST /v1/chat` | `{task, messages: [{role, content}], system?, schema?, max_tokens?, effort?, strict?, agent?, summary?, confirm?}` → `{id, text, data?, stop, effort, asked_effort, stepped_down, agent, usage: {input_tokens, output_tokens}, cost_usd}`. `content` is text or a list of `{type: "text", text}` / `{type: "image", media_type, data}` (base64 JPEG, PNG, GIF, WebP). The last message is the user's. With `schema` (a JSON schema of an object) the answer is that JSON, parsed in `data`. `stop`: `end`, `max_tokens` (cut short) or `refusal` (the model declined; `text` is empty). `summary` = one line for the person when they're asked first (what you're about to do); `confirm: true` = ask them whatever it costs. `effort` in the answer is the level they approved. |
+| `GET /v1/vault/drives` | `{drives: [{path, name, writable, vault}]}`: the removable drives plugged in. |
+| `POST /v1/vault/list` | `{drive?}` → `{items: [{drive, drive_name, name, label, saved, bytes, locked}]}`: your app's own items in the vaults plugged in. No password needed: only these facts. |
+| `POST /v1/vault/save` | `{name, data, label?, drive?, protect?}` → `{saved: {drive, name, label, saved, bytes, locked}}`. `name`: letters, digits, `.` `_` `-` (64 at most); `data`: base64, 20 MB at most; `label`: what the person reads; `drive`: a path from `/v1/vault/drives` (else they pick); `protect`: suggest a password of its own. Waits (up to 5 minutes) while the person opens the vault. An item of that name is replaced. |
+| `POST /v1/vault/load` | `{name, drive?}` → `{data (base64), name, label, saved, bytes, locked, drive}`. Waits like save. |
 
 Errors are `{error: {type, message, resets_at?}}` with a status: `unknown_app` 401, `pending` / `blocked` / `rejected` (the person said no) 403,
-`not_confirmed` 408 (nobody answered in time),
+`not_confirmed` 408 (nobody answered in time), the vault's `not_found` / `no_drive` 404, `drive_error` 500, `too_large` 413,
 `bad_request` 422, `app_limit` 429, `no_capacity` 503, `provider_error` 502.
 
 ## Working on it
@@ -116,7 +138,8 @@ phpxe-desktop run .                 # as the desktop app
 ```
 
 `XEAGENT_OPEN_API=1` lets `/v1/` through without the local API's secret, and `XEAGENT_FAKE_CLAUDE=1` answers with
-made-up replies and accepts any `sk-ant-…` key; a request with a schema gets the JSON in the file named by
+made-up replies and accepts any `sk-ant-…` key; `XEAGENT_DRIVES=<folder>` makes each folder in
+`<folder>/run/media/you/` a plugged-in drive for the vault; a request with a schema gets the JSON in the file named by
 `XEAGENT_FAKE_JSON` (to try an app's handling), else the smallest answer that fits. They work only outside
 phpxe-desktop. An app run in a browser finds this xe-agent through an advert you write yourself: a
 `phpxe-desktop/services/com.acidtumbleweed.xeagent.json` (`id`, `url` http://127.0.0.1:8190, any `secret`, the
@@ -134,6 +157,7 @@ file (`.github/workflows/release.yml`, `bin/release.sh`).
 | `src/Agents.php`, `src/Models.php`, `src/Effort.php` | Agents (keys in `keys.json`, 0600), models and prices, effort levels. |
 | `src/Apps.php` | Apps, their keys, status, limits and tasks. |
 | `src/Approvals.php`, `pages/approve.html`, `public/js/approve.js` | Requests waiting for you, and their window. |
+| `src/Vault.php`, `src/VaultDesk.php`, `pages/vault.html`, `public/js/vault.js` | The drive vault (its format and crypto), apps' requests to it, and the window where you open it. |
 | `src/Usage.php` | What was spent, per day (your time zone, `src/Clock.php`). |
 | `src/Claude.php`, `src/Sse.php`, `src/ProviderError.php` | The Claude API (streamed, raw HTTP). |
 | `src/Db.php` | SQLite (`agent.sqlite` in the data folder). |

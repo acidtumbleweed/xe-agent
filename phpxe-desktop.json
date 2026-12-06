@@ -8,7 +8,7 @@
     "start": "/",
     "php": {
         "version": ">=8.2",
-        "extensions": ["sqlite3", "json", "mbstring", "openssl"],
+        "extensions": ["sqlite3", "json", "mbstring", "openssl", "sodium"],
         "ini": { "memory_limit": "256M", "max_execution_time": "0", "default_socket_timeout": "300" },
         "workers": 12
     },

@@ -16,6 +16,8 @@ use XeAgent\Gateway;
 use XeAgent\Models;
 use XeAgent\Sse;
 use XeAgent\Usage;
+use XeAgent\Vault;
+use XeAgent\VaultDesk;
 
 require __DIR__ . '/../vendor/autoload.php';
 
@@ -474,6 +476,135 @@ test('asking first: by cost, on request, and the best level with room', function
     refused(fn() => $g->Chat($app, ['task' => 'write'] + $ask()), 'no_capacity');
     same(3, count($asked), 'nothing has room: refused without asking');
 });
+
+// region the drive vault
+
+/** Two plugged-in drives under a temp root (one with nothing on it), cheap Argon2id for the tests. */
+function drives(): array
+{
+    global $tmp;
+    static $n = 0;
+    $n++;
+    $root = "$tmp/drives$n";
+    foreach (['red', 'blue'] as $d)
+        @mkdir("$root/run/media/me/$d", 0700, true);
+    Vault::$root = $root;
+    Vault::$mounts = "/dev/sdb1 $root/run/media/me/red vfat rw 0 0\n/dev/sdc1 $root/run/media/me/blue ext4 rw 0 0\n/dev/sda1 / ext4 rw 0 0\n";
+    Vault::$ops = 1;
+    Vault::$mem = 8192 * 1024;
+    return ["$root/run/media/me/red", "$root/run/media/me/blue"];
+}
+
+test('vault: one password opens it, items are sealed per app and name, changing the password keeps them', function () {
+    [$red] = drives();
+    same(2, count(Vault::Drives()), 'removable drives only');
+    same(false, Vault::Drives()[0]['vault']);
+    try { Vault::Create($red, 'short'); ok(false, 'a short password'); } catch (\InvalidArgumentException) { }
+    $key = Vault::Create($red, 'correct horse battery');
+    ok(Vault::Place($red)['vault'], 'it has a vault now');
+    try { Vault::Create($red, 'another long password'); ok(false, 'never a second vault over the first'); } catch (\RuntimeException) { }
+    same(bin2hex($key), bin2hex(Vault::Open($red, 'correct horse battery')));
+    try { Vault::Open($red, 'wrong horse battery'); ok(false, 'a wrong password'); } catch (\RuntimeException $e) { ok(str_contains($e->getMessage(), "doesn't open")); }
+    Vault::Seal($red, $key, 'com.example.tube', 'backup', 'My TV', '{"channels":3}');
+    $file = "$red/xe-vault/com.example.tube/backup.xev";
+    ok(!str_contains((string)file_get_contents($file), 'channels'), 'the contents are encrypted');
+    same('{"channels":3}', Vault::Unseal($red, $key, 'com.example.tube', 'backup')['data']);
+    same(['app' => 'com.example.tube', 'name' => 'backup', 'label' => 'My TV', 'saved' => '2026-12-05T15:00:00Z', 'bytes' => 14, 'locked' => false],
+        Vault::Items($red)[0], 'the clear facts');
+    // Moved into another app's folder, it no longer opens: the facts are bound to it.
+    @mkdir("$red/xe-vault/com.example.other", 0700);
+    copy($file, "$red/xe-vault/com.example.other/backup.xev");
+    try { Vault::Unseal($red, $key, 'com.example.other', 'backup'); ok(false, 'moved'); } catch (\RuntimeException) { }
+    // A changed label in the clear facts breaks it too.
+    file_put_contents($file . '.bad', str_replace('My TV', 'Your TV', (string)file_get_contents($file)));
+    rename($file . '.bad', "$red/xe-vault/com.example.tube/edited.xev");
+    try { Vault::Unseal($red, $key, 'com.example.tube', 'edited'); ok(false, 'edited'); } catch (\RuntimeException) { }
+    Vault::ChangePassword($red, 'correct horse battery', 'a new long password');
+    try { Vault::Open($red, 'correct horse battery'); ok(false, 'the old password'); } catch (\RuntimeException) { }
+    same('{"channels":3}', Vault::Unseal($red, Vault::Open($red, 'a new long password'), 'com.example.tube', 'backup')['data'], 'items stay readable');
+    // An item with its own password needs both.
+    $lock = Vault::NewItemLock('item password here');
+    Vault::Seal($red, $key, 'com.example.tube', 'secret', '', 'hidden', $lock);
+    try { Vault::Unseal($red, $key, 'com.example.tube', 'secret'); ok(false, 'without its password'); } catch (\RuntimeException) { }
+    try { Vault::Unseal($red, $key, 'com.example.tube', 'secret', 'wrong item password'); ok(false, 'a wrong item password'); } catch (\RuntimeException) { }
+    same('hidden', Vault::Unseal($red, $key, 'com.example.tube', 'secret', 'item password here')['data']);
+    try { Vault::CheckName('../x'); ok(false, 'a path'); } catch (\InvalidArgumentException) { }
+});
+
+test('vault through xe-agent: the window opens it, the app gets only its own item, nothing secret is left behind', function () {
+    [$red, $blue] = drives();
+    $g = world();
+    $app = app($g, 'com.example.Tube', [['name' => 'x']]);
+    $other = app($g, 'com.example.notes', [['name' => 'x']]);
+    $desk = new VaultDesk($g->db);
+    same(2, count($desk->Drives()));
+    $answers = [];
+    $asked = [];
+    $desk->onAsk = function (array $r) use (&$asked) { $asked[] = $r; };
+    $desk->whileWaiting = function (int $id) use ($desk, &$answers) {
+        $b = array_shift($answers);
+        if ($b === null)
+            throw new \RuntimeException('nobody answered');
+        if (isset($b['error']))
+        {
+            try { $desk->Decide($id, $b['answer']); ok(false, 'refused: ' . $b['error']); }
+            catch (\InvalidArgumentException | \RuntimeException $e) { ok(str_contains($e->getMessage(), $b['error']), $e->getMessage()); }
+            $b = array_shift($answers);
+        }
+        $desk->Decide($id, $b);
+    };
+    $data = base64_encode('{"tube":1}');
+    // No vault yet: the person makes one in the window.
+    $answers = [['approve' => true, 'drive' => $red, 'password' => 'correct horse battery', 'create' => true]];
+    $r = $desk->Save($app, ['name' => 'Backup', 'label' => 'Everything', 'data' => $data]);
+    same(['drive' => $red, 'name' => 'backup', 'label' => 'Everything', 'saved' => '2026-12-05T15:00:00Z', 'bytes' => 10, 'locked' => false], $r['saved']);
+    same('save', $asked[0]['kind']);
+    same('Notes', $asked[0]['app_name'], 'the window names the app');
+    ok(!isset($asked[0]['public_key']) && !isset($asked[0]['sealed']), 'the window never sees the sealed answer');
+    same([null], array_column($g->db->All('SELECT sealed FROM vault_requests'), 'sealed'), 'nothing sealed left in the database');
+    same('done', $g->db->Value('SELECT status FROM vault_requests'));
+    // The app lists only its own items.
+    same(['backup'], array_column($desk->List($app, []), 'name'));
+    same([], $desk->List($other, []));
+    // Load: a wrong password first (the request keeps waiting), then the right one.
+    $answers = [['error' => "doesn't open", 'answer' => ['approve' => true, 'drive' => $red, 'password' => 'not the password']], ['approve' => true, 'drive' => $red, 'password' => 'correct horse battery']];
+    $r = $desk->Load($app, ['name' => 'backup']);
+    same('{"tube":1}', base64_decode($r['data']));
+    refused(fn() => $desk->Load($other, ['name' => 'backup']), 'not_found');
+    // Rejected, and nobody answering.
+    $answers = [['approve' => false]];
+    refused(fn() => $desk->Load($app, ['name' => 'backup']), 'rejected');
+    $desk->whileWaiting = null;
+    $desk->wait = 0;
+    refused(fn() => $desk->Load($app, ['name' => 'backup']), 'not_confirmed');
+    $desk->wait = 60;
+    $desk->whileWaiting = function (int $id) use ($desk, &$answers) { $b = array_shift($answers); if (isset($b['error'])) { try { $desk->Decide($id, $b['answer']); ok(false, 'refused'); } catch (\Throwable $e) { ok(str_contains($e->getMessage(), $b['error']), $e->getMessage()); } $b = array_shift($answers); } $desk->Decide($id, $b); };
+    // With a password of its own: saving asks for it, loading needs it, replacing needs it.
+    $answers = [['error' => 'own password', 'answer' => ['approve' => true, 'drive' => $red, 'password' => 'correct horse battery']],
+        ['approve' => true, 'drive' => $red, 'password' => 'correct horse battery', 'item_password' => 'only for this one']];
+    same(true, $desk->Save($app, ['name' => 'keys', 'data' => base64_encode('k'), 'protect' => true])['saved']['locked']);
+    $answers = [['error' => 'own too', 'answer' => ['approve' => true, 'drive' => $red, 'password' => 'correct horse battery']],
+        ['approve' => true, 'drive' => $red, 'password' => 'correct horse battery', 'item_password' => 'only for this one']];
+    same('k', base64_decode($desk->Load($app, ['name' => 'keys'])['data']));
+    $answers = [['error' => "doesn't open", 'answer' => ['approve' => true, 'drive' => $red, 'password' => 'correct horse battery', 'item_password' => 'a guess at it here']],
+        ['approve' => true, 'drive' => $red, 'password' => 'correct horse battery', 'item_password' => 'only for this one']];
+    same(true, $desk->Save($app, ['name' => 'keys', 'data' => base64_encode('k2')])['saved']['locked'], 'a replaced item keeps its own password');
+    // An app may name the drive; the person can't pick another one then.
+    $answers = [['error' => 'asked for', 'answer' => ['approve' => true, 'drive' => $red, 'password' => 'correct horse battery', 'create' => true]],
+        ['approve' => true, 'drive' => $blue, 'password' => 'second drive password', 'create' => true]];
+    same($blue, $desk->Save($app, ['name' => 'backup', 'drive' => $blue, 'data' => $data])['saved']['drive']);
+    refused(fn() => $desk->Save($app, ['name' => 'x', 'drive' => '/etc', 'data' => $data]), 'no_drive');
+    refused(fn() => $desk->Save($app, ['name' => 'x', 'data' => '***']), 'bad_request');
+    // The window's own page: every app's items; deleting needs the password (and the item's own).
+    $o = $desk->Overview();
+    same(['backup', 'keys'], array_column($o[0]['items'], 'name'));
+    same('Notes', $o[0]['items'][0]['app_name']);
+    try { $desk->Delete($red, 'com.example.tube', 'keys', 'correct horse battery'); ok(false, 'a locked one without its password'); } catch (\RuntimeException) { }
+    $desk->Delete($red, 'com.example.tube', 'keys', 'correct horse battery', 'only for this one');
+    same(['backup'], array_column($desk->Overview()[0]['items'], 'name'));
+});
+
+// endregion
 
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

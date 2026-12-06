@@ -24,6 +24,14 @@ extension (`Db`; the bundled static PHP has no pdo_sqlite). No Composer packages
   cost, `best` = asked if it has room, else highest below with room, else nearest above. The call waits in
   `Approvals::Wait` while `onApproval` opens `/approve?id=` as its own always-on-top window; `Decide` only accepts an
   available level. Never let an app pick the effort the person approved. Rejected 403, no answer `not_confirmed` 408.
+- **Drive vault** = `Vault` (format/crypto on the drive: `xe-vault/vault.json` = random vault key wrapped by Argon2id
+  of the ONE password; items `<app>/<name>.xev` = XChaCha20-Poly1305 with the clear facts line as AD; an item's own
+  password = key BLAKE2b(vault key ‖ Argon2id(item pw)); temp + rename writes) + `VaultDesk` (table `vault_requests`):
+  /v1/vault/save|load wait like Approvals while `onAsk` opens `/vault?id=`; the waiting call makes a box keypair, the
+  window's POST checks the passwords and `box_seal`s {drive, key, lock} to it; the call opens it and NULLs the row.
+  Never store a password, the vault key or a save's contents on xe-agent's disk; an app only ever sees its own folder
+  (`apps.slug`, lower-cased). Drives = mounts under /run/media, /media (`Vault::$mounts`/`$root` in tests). Keep the
+  vault tests green; the client's Vault* methods and the README table in step.
 - **Money** is integer micro-dollars everywhere (`Models::Cost`, rounded up); prices in `Models::CLAUDE` from Anthropic's
   pricing (input excludes cache tokens; cache writes 1.25×; Haiku's long-prompt card over 100K). A new model = an entry
   there (+ its prices), nothing else. Days = the computer's time zone (`Clock`), budgets reset at local midnight.

@@ -8,15 +8,23 @@
  *   GET  /v1/status
  *   POST /v1/chat       {task, messages, system?, schema?, max_tokens?, effort?, strict?, agent?, confirm?, summary?}
  *                       (a costly one waits while the person approves it in xe-agent's own window: /approve)
+ *   GET  /v1/vault/drives                  the drives plugged in
+ *   POST /v1/vault/list    {drive?}         the app's own items in the vaults plugged in
+ *   POST /v1/vault/save    {name, data (base64), label?, drive?, protect?}
+ *   POST /v1/vault/load    {name, drive?}   (both wait while the person opens the vault in xe-agent's window: /vault)
  *   Apps send their key in X-Xe-Agent-Key (from their hello). Answers are JSON; errors {error: {type, message}}.
  *
  * For the window:
  *   GET  /                                   the page (drawn by js/agent.js)
  *   GET  /approve?id=                         the window asking the person to approve a costly request
+ *   GET  /vault?id=                           the window where the person opens the drive vault for an app
  *   GET  /api/overview, /api/apps/{id}, /api/agents, /api/activity?before=&app=&agent=, /api/approvals[/{id}]
  *   POST /api/apps/{id}/status|limits|delete, /api/tasks/{id}, /api/agents/save, /api/agents/{id}/move|enable|delete|check,
  *        /api/approvals/{id} {approve, effort, dont_ask},
- *        /api/settings
+ *        /api/settings,
+ *        /api/vault/requests/{id} {approve, drive, password, create?, item_password?, protect?},
+ *        /api/vault/create {drive, password}, /api/vault/password {drive, old, new}, /api/vault/delete {drive, app, name, password, item_password?}
+ *   GET  /api/vault, /api/vault/requests/{id}
  *   POSTs need header X-Xe-Agent: 1 and a local Host.
  *
  * Outside phpxe-desktop (php -S, for working on the page), XEAGENT_DATA picks the data folder and XEAGENT_OPEN_API=1
@@ -38,6 +46,8 @@ use XeAgent\Effort;
 use XeAgent\Gateway;
 use XeAgent\Models;
 use XeAgent\Usage;
+use XeAgent\Vault;
+use XeAgent\VaultDesk;
 
 require __DIR__ . '/../vendor/autoload.php';
 
@@ -71,6 +81,7 @@ $apps = new Apps($db);
 $agents = new Agents($db, "$dataDir/keys.json");
 $usage = new Usage($db);
 $gateway = new Gateway($db, $apps, $agents, $usage);
+$vault = new VaultDesk($db);
 
 /** The tray's tooltip (today's spending) and whether it asks for attention (an app or a request waiting). */
 $tray = function () use ($desktop, $db, $usage) {
@@ -78,7 +89,8 @@ $tray = function () use ($desktop, $db, $usage) {
         return;
     $t = $usage->Totals();
     $waiting = (int)$db->Value("SELECT COUNT(*) FROM apps WHERE status = 'pending'");
-    $asks = (int)$db->Value("SELECT COUNT(*) FROM approvals WHERE status = 'waiting'");
+    $asks = (int)$db->Value("SELECT COUNT(*) FROM approvals WHERE status = 'waiting'")
+        + (int)$db->Value("SELECT COUNT(*) FROM vault_requests WHERE status = 'waiting'");
     $tip = sprintf('xe-agent · $%.2f today · %d %s', $t['spent'] / 1e6, $t['requests'], $t['requests'] === 1 ? 'request' : 'requests');
     if ($waiting)
         $tip .= " · $waiting waiting";
@@ -107,6 +119,20 @@ $closeApproval = function (array $p) use ($desktop, $tray) {
 };
 $gateway->onApprovalEnded = \Closure::fromCallable($closeApproval);
 
+// An app asks to save to or load from the drive vault: xe-agent's own window takes the password (never the app).
+$vault->onAsk = function (array $r) use ($desktop, $vault, $tray) {
+    if (!$desktop)
+        return;
+    $tray();
+    $what = $r['kind'] === 'save' ? "save “{$r['name']}” to" : "load “{$r['name']}” from";
+    try { Desktop::Notify("{$r['app_name']} asks to use your drive vault", "It wants to $what the vault. Type its password in xe-agent."); } catch (\Throwable) { }
+    $label = Desktop::OpenWindow('/vault?id=' . $r['id'], ['label' => 'vault-' . $r['id'], 'title' => "Drive vault · {$r['app_name']}", 'width' => 500, 'height' => 620, 'resizable' => true]);
+    $vault->SetWindow($r['id'], $label);
+    try { Desktop::Call('window.alwaysOnTop', ['label' => $label, 'on' => true]); } catch (\Throwable) { }
+    try { Desktop::Call('window.focus', ['label' => $label]); } catch (\Throwable) { }
+};
+$vault->onEnded = \Closure::fromCallable($closeApproval);
+
 // Working on the page without spending anything: XEAGENT_FAKE_CLAUDE=1 (outside phpxe-desktop only) answers every call
 // with a short made-up reply and accepts keys that start with sk-ant-. A request with a schema gets the JSON in the
 // file XEAGENT_FAKE_JSON (for trying an app), else the smallest answer that fits the schema.
@@ -134,6 +160,15 @@ if (!$desktop && getenv('XEAGENT_FAKE_CLAUDE') === '1')
             . $e('message_delta', ['delta' => ['stop_reason' => 'end_turn'], 'usage' => ['output_tokens' => 80]])
             . $e('message_stop', [])];
     };
+
+// Trying the drive vault without a drive: XEAGENT_DRIVES=<folder> (outside phpxe-desktop only) = each folder in it is
+// a plugged-in drive.
+if (!$desktop && ($fake = getenv('XEAGENT_DRIVES')) && is_dir($fake))
+{
+    @mkdir("$fake/run/media/you", 0700, true);
+    Vault::$root = $fake;
+    Vault::$mounts = implode("\n", array_map(fn($d) => "/dev/fake $d vfat rw 0 0", glob("$fake/run/media/you/*", GLOB_ONLYDIR) ?: []));
+}
 
 // region /v1: apps
 
@@ -165,6 +200,24 @@ if (str_starts_with($path, '/v1/'))
             json_out($gateway->Status($app));
         if ($method === 'POST' && $path === '/v1/chat')
             json_out($gateway->Chat($app, body()));
+        if (str_starts_with($path, '/v1/vault/') && $app['status'] !== 'allowed')
+            throw new ApiError($app['status'] === 'blocked' ? 'blocked' : 'pending', $app['status'] === 'blocked' ? 'The person blocked this app.' : 'The person hasn\'t allowed this app yet (in xe-agent).', 403);
+        if ($method === 'GET' && $path === '/v1/vault/drives')
+            json_out(['drives' => $vault->Drives()]);
+        if ($method === 'POST' && $path === '/v1/vault/list')
+            json_out(['items' => $vault->List($app, body(10_000))]);
+        if ($method === 'POST' && $path === '/v1/vault/save')
+        {
+            $r = $vault->Save($app, body());
+            $tray();
+            json_out($r);
+        }
+        if ($method === 'POST' && $path === '/v1/vault/load')
+        {
+            $r = $vault->Load($app, body(10_000));
+            $tray();
+            json_out($r);
+        }
         throw new ApiError('not_found', "There's no $method $path.", 404);
     }
     catch (ApiError $e)
@@ -233,6 +286,13 @@ if ($method === 'GET')
             json_out(['approvals' => $gateway->approvals->Waiting()]);
         case ($id = $routeId('~^/api/approvals/(\d+)$~')) !== null:
             json_out(['approval' => $gateway->approvals->Get($id) ?? json_out(['error' => 'There\'s no such request.'], 404), 'wait' => Approvals::WAIT]);
+        case $path === '/api/vault':
+            $vault->Expire();
+            json_out(['drives' => $vault->Overview(), 'waiting' => $vault->Waiting(), 'min_password' => Vault::MIN_PASSWORD]);
+        case ($id = $routeId('~^/api/vault/requests/(\d+)$~')) !== null:
+            $vault->Expire();
+            $r = $vault->Get($id) ?? json_out(['error' => 'There\'s no such request.'], 404);
+            json_out(['request' => $r, 'drives' => $vault->Choices($r), 'wait' => VaultDesk::WAIT, 'min_password' => Vault::MIN_PASSWORD]);
         case $path === '/api/settings':
             $auto = null;
             if ($desktop)
@@ -243,7 +303,7 @@ if ($method === 'GET')
         case str_starts_with($path, '/api/'):
             json_out(['error' => 'No such thing.'], 404);
     }
-    if ($path !== '/' && $path !== '/approve')
+    if ($path !== '/' && $path !== '/approve' && $path !== '/vault')
         json_out(['error' => 'No such thing.'], 404);
     $tray();
     if (!is_file(dirname(__DIR__) . '/build/index.php'))
@@ -253,7 +313,7 @@ if ($method === 'GET')
         exit;
     }
     header('Cache-Control: no-store');
-    (new AssemblyLoader(dirname(__DIR__) . '/build', new PhpImporter()))->Context($path === '/approve' ? 'approve' : 'index')->Execute();
+    (new AssemblyLoader(dirname(__DIR__) . '/build', new PhpImporter()))->Context(match ($path) { '/approve' => 'approve', '/vault' => 'vault', default => 'index' })->Execute();
     exit;
 }
 
@@ -294,6 +354,22 @@ if ($method === 'POST' && str_starts_with($path, '/api/'))
                 $p = $gateway->approvals->Get($id);
                 $closeApproval($p);
                 json_out(['ok' => $answered, 'approval' => $p] + ($answered ? [] : ['note' => 'It was already answered, or it waited too long.']));
+            case ($id = $routeId('~^/api/vault/requests/(\d+)$~')) !== null:
+                $answered = $vault->Decide($id, $b);
+                $r = $vault->Get($id);
+                if (!$answered || $r['status'] !== 'waiting')
+                    $closeApproval($r ?? []);
+                json_out(['ok' => $answered, 'request' => $r] + ($answered ? [] : ['note' => 'It was already answered, or it waited too long.']));
+            case $path === '/api/vault/create':
+                $key = Vault::Create(Vault::Drive((string)($b['drive'] ?? '')), (string)($b['password'] ?? ''));
+                sodium_memzero($key);
+                json_out(['ok' => true]);
+            case $path === '/api/vault/password':
+                Vault::ChangePassword(Vault::Drive((string)($b['drive'] ?? '')), (string)($b['old'] ?? ''), (string)($b['new'] ?? ''));
+                json_out(['ok' => true]);
+            case $path === '/api/vault/delete':
+                $vault->Delete((string)($b['drive'] ?? ''), (string)($b['app'] ?? ''), (string)($b['name'] ?? ''), (string)($b['password'] ?? ''), (string)($b['item_password'] ?? ''));
+                json_out(['ok' => true]);
             case $path === '/api/agents/save':
                 $id = isset($b['id']) && $b['id'] ? (int)$b['id'] : null;
                 $key = trim((string)($b['key'] ?? ''));
@@ -346,6 +422,11 @@ if ($method === 'POST' && str_starts_with($path, '/api/'))
     }
     catch (\Phpxe\Desktop\DesktopException $e)
     {
+        json_out(['error' => $e->getMessage()], 422);
+    }
+    catch (\RuntimeException $e)
+    {
+        // The vault's answers: a wrong password, a full or read-only drive, a damaged file.
         json_out(['error' => $e->getMessage()], 422);
     }
 }

@@ -146,6 +146,49 @@ const views = {
     await more();
   },
 
+  async vault(main) {
+    const d = await get('/api/vault');
+    const pw = (name, label, extra = '') => `<label class="field">${label} <input type="password" name="${name}" autocomplete="off" ${extra}></label>`;
+    const day = (t) => t.replace('T', ' ').replace(/:\d\dZ$/, ' UTC');
+    const size = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.ceil(n / 1024) + ' KB' : n + ' B');
+    main.innerHTML = `<h2>Drive vault</h2>
+      <p class="muted">One encrypted vault on a removable drive that every xe app can keep things in: settings to move to another computer, keys, anything. Each time an app saves or loads, xe-agent asks you for the vault's password in its own window; the app never sees it. An item can also have a password of its own. Names, dates and sizes can be read without a password; what's inside can't.</p>
+      ${d.waiting.length ? `<div class="box"><h3>Waiting for you</h3><ul class="list">${d.waiting.map((r) => `<li><span class="grow"><b>${h(r.app_name)}</b> wants to ${r.kind === 'save' ? 'save' : 'load'} <span class="mono small">${h(r.name)}</span></span>
+        <button type="button" class="primary" data-vault-req="${r.id}">Open</button></li>`).join('')}</ul></div>` : ''}
+      ${d.drives.length ? d.drives.map((x, i) => `<div class="box vault-drive" data-drive="${i}"><h3>💾 ${h(x.name)}</h3><p class="small muted mono" style="margin:-6px 0 10px;overflow-wrap:anywhere">${h(x.path)}</p>
+        ${x.problem ? `<p class="bad-text">${h(x.problem)}</p>` : ''}
+        ${x.vault ? (x.items.length ? `<table class="all"><thead><tr><th>App</th><th>Item</th><th>Saved</th><th class="num">Size</th><th></th></tr></thead><tbody>
+          ${x.items.map((it, j) => `<tr><td>${h(it.app_name)}</td><td>${h(it.label || it.name)} ${it.locked ? '<span title="It has a password of its own">🔒</span>' : ''}<div class="small muted mono">${h(it.name)}</div></td>
+            <td class="small">${h(day(it.saved))}</td><td class="num small">${size(it.bytes)}</td>
+            <td><details><summary class="small">Delete…</summary><form data-vault-delete="${i}:${j}">${pw('password', 'Vault password')}${it.locked ? pw('item_password', 'Its own password') : ''}
+              <button type="submit" class="danger">Delete it</button></form></details></td></tr>`).join('')}</tbody></table>` : '<p class="muted">The vault is empty. Apps save into it from their own settings.</p>')
+          + `<details><summary class="small">Change the vault's password</summary><form data-vault-password="${i}">${pw('old', 'Password now')}${pw('new', 'New password', `minlength="${d.min_password}"`)}${pw('new2', 'The same again')}
+            <button type="submit">Change it</button></form></details>`
+        : x.writable ? `<p class="muted">No vault on this drive yet.</p><form data-vault-create="${i}">${pw('password', 'A password for it', `minlength="${d.min_password}"`)}${pw('password2', 'The same again')}<button type="submit" class="primary">Make a vault here</button></form>
+            <p class="small muted">At least ${d.min_password} characters. Nothing can open the vault without it, so keep it somewhere safe too.</p>`
+          : '<p class="muted">This drive can\'t be written.</p>'}</div>`).join('')
+        : '<div class="box"><p class="muted">No removable drive is plugged in. Plug one in (it shows up under /run/media or /media) and look again.</p><button type="button" data-view="vault">Look again</button></div>'}`;
+    const drive = (i) => d.drives[parseInt(i, 10)];
+    const done = async (text) => { toast(text); show('vault'); };
+    main.querySelectorAll('[data-vault-create]').forEach((f) => f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (f.password.value !== f.password2.value) { toast('The two passwords aren\'t the same.', true); return; }
+      try { await post('/api/vault/create', { drive: drive(f.dataset.vaultCreate).path, password: f.password.value }); done('The vault is made.'); } catch (err) { toast(err.message, true); }
+    }));
+    main.querySelectorAll('[data-vault-password]').forEach((f) => f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (f.new.value !== f.new2.value) { toast('The two new passwords aren\'t the same.', true); return; }
+      try { await post('/api/vault/password', { drive: drive(f.dataset.vaultPassword).path, old: f.old.value, new: f.new.value }); done('The password is changed.'); } catch (err) { toast(err.message, true); }
+    }));
+    main.querySelectorAll('[data-vault-delete]').forEach((f) => f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const [i, j] = f.dataset.vaultDelete.split(':');
+      const x = drive(i);
+      const it = x.items[parseInt(j, 10)];
+      try { await post('/api/vault/delete', { drive: x.path, app: it.app, name: it.name, password: f.password.value, item_password: f.item_password?.value ?? '' }); done('Deleted.'); } catch (err) { toast(err.message, true); }
+    }));
+  },
+
   async settings(main) {
     const s = await get('/api/settings');
     main.innerHTML = `
@@ -375,6 +418,10 @@ document.addEventListener('click', async (e) => {
   try {
     if (d.view) show(d.view);
     else if (d.goto) show(d.goto);
+    else if (d.vaultReq) {
+      if (window.phpxe) await window.phpxe.window.open(`/vault?id=${d.vaultReq}`, { label: `vault-${d.vaultReq}`, width: 500, height: 620 }).catch(() => window.phpxe.window.focus({ label: `vault-${d.vaultReq}` }));
+      else window.open(`/vault?id=${d.vaultReq}`, '_blank', 'width=500,height=620');
+    }
     else if (d.approval) {
       if (window.phpxe) await window.phpxe.window.open(`/approve?id=${d.approval}`, { label: `approve-${d.approval}`, width: 500, height: 600 }).catch(() => window.phpxe.window.focus({ label: `approve-${d.approval}` }));
       else window.open(`/approve?id=${d.approval}`, '_blank', 'width=500,height=600');
