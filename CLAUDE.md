@@ -16,6 +16,14 @@ extension (`Db`; the bundled static PHP has no pdo_sqlite). No Composer packages
   Keep `Reserve()` one `Db::Write` (BEGIN IMMEDIATE): check agent budget + app limit and insert the `running` row
   together, holding `Models::Worst` (prompt estimate + max_tokens at the model's price). `Usage::Expire` frees rows of
   dead workers after `STALE`. Provider errors with `retry` move to the next candidate; a 400 doesn't.
+- **Abilities** = `Models::ABILITIES` (vision, schema) per model; `Gateway::Needs` = task `needs` + pictures + schema,
+  candidates without them are dropped (the no_capacity message names the missing one). A new ability = an `ABILITIES`
+  entry + the models that have it.
+- **Asking first** = `Approvals` (table `approvals`): `Gateway::MustAsk` (task `ask` never/always, else app `costly` or
+  request `confirm`, else worst case over setting `confirm_over_micros`); `Options()` = every level with agent + worst
+  cost, `best` = asked if it has room, else highest below with room, else nearest above. The call waits in
+  `Approvals::Wait` while `onApproval` opens `/approve?id=` as its own always-on-top window; `Decide` only accepts an
+  available level. Never let an app pick the effort the person approved. Rejected 403, no answer `not_confirmed` 408.
 - **Money** is integer micro-dollars everywhere (`Models::Cost`, rounded up); prices in `Models::CLAUDE` from Anthropic's
   pricing (input excludes cache tokens; cache writes 1.25×; Haiku's long-prompt card over 100K). A new model = an entry
   there (+ its prices), nothing else. Days = the computer's time zone (`Clock`), budgets reset at local midnight.

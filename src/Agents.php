@@ -145,6 +145,7 @@ final class Agents
         $row['budget_micros'] = (int)$row['budget_micros'];
         $row['enabled'] = (bool)$row['enabled'];
         $row['model_label'] = Models::CLAUDE[$row['model']]['label'] ?? $row['model'];
+        $row['abilities'] = Models::Abilities($row['model']);
         $row['has_key'] = $this->Key($row['id']) !== null;
         return $row;
     }

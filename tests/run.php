@@ -7,6 +7,7 @@
 use XeAgent\Agents;
 use XeAgent\ApiError;
 use XeAgent\Apps;
+use XeAgent\Approvals;
 use XeAgent\Claude;
 use XeAgent\Clock;
 use XeAgent\Db;
@@ -72,6 +73,8 @@ function world(): Gateway
     static $n = 0;
     $n++;
     $db = new Db("$tmp/w$n/agent.sqlite");
+    // Asking first by cost is off here: the tests of asking first switch it on.
+    $db->SetSetting('confirm_over_micros', -1);
     return new Gateway($db, new Apps($db), new Agents($db, "$tmp/w$n/keys.json"), new Usage($db));
 }
 
@@ -368,6 +371,108 @@ test('agents: keys stay in a private file, never in the database or the list', f
     same(['Third', 'Second'], array_column(array_values(array_filter($g->agents->List(), fn($x) => $x['effort'] === 'low' && $x['name'] !== 'Opus')), 'name'));
     $g->agents->Delete($a['id']);
     same(null, $g->agents->Key($a['id']));
+});
+
+test('abilities: a request goes only to agents that can do what it needs', function () use (&$calls, $ask) {
+    $g = world();
+    $calls = [];
+    Models::$abilitiesFor = ['claude-haiku-5-5' => ['schema']];
+    try
+    {
+        agent($g, 'Haiku', 'medium', 5, 1, 'claude-haiku-5-5');
+        agent($g, 'Opus', 'medium', 5, 2);
+        $app = app($g, 'com.example.photos', [['name' => 'look', 'needs' => ['vision']], ['name' => 'plain']]);
+        same(['vision'], $g->apps->Task($app['id'], 'look')['needs']);
+        $r = $g->Chat($app, ['task' => 'look'] + $ask());
+        same('Opus', $r['agent'], 'the task needs vision: Haiku (without it here) is skipped');
+        same('Haiku', $g->Chat($app, ['task' => 'plain'] + $ask())['agent'], 'first in the lane otherwise');
+        $picture = ['messages' => [['role' => 'user', 'content' => [['type' => 'image', 'media_type' => 'image/png', 'data' => base64_encode('png')], ['type' => 'text', 'text' => 'What is it?']]]]];
+        same('Opus', $g->Chat($app, ['task' => 'plain'] + $picture)['agent'], 'a picture needs vision too');
+        $g->agents->SetEnabled($g->agents->ByName('Opus')['id'], false);
+        $e = refused(fn() => $g->Chat($app, ['task' => 'look'] + $ask()), 'no_capacity');
+        ok(str_contains($e->getMessage(), 'see pictures'), $e->getMessage());
+        same(['schema'], $g->Status($app)['abilities'], 'what the working agents can do');
+        refused(fn() => $g->Hello(['app' => 'com.example.photos', 'name' => 'P', 'tasks' => [['name' => 'x', 'needs' => ['telepathy']]]], $app['key']), 'bad_request');
+    }
+    finally
+    {
+        Models::$abilitiesFor = [];
+    }
+});
+
+test('asking first: a costly task waits for the person, who picks the effort', function () use (&$calls, $ask) {
+    $g = world();
+    $calls = [];
+    agent($g, 'Opus low', 'low', 5);
+    agent($g, 'Opus high', 'high', 5);
+    $app = app($g, 'com.example.photos', [['name' => 'batch', 'label' => 'Batch work', 'effort' => 'high', 'costly' => true], ['name' => 'quick', 'effort' => 'low']]);
+    $seen = null;
+    $g->onApproval = function (array $p) use (&$seen) { $seen = $p; };
+    $g->whileWaiting = function (int $id) use ($g) { $g->approvals->Decide($id, true, 'low'); };
+    $r = $g->Chat($app, ['task' => 'batch', 'summary' => 'Import 40 photos as JPEG'] + $ask());
+    same('Notes', $seen['app_name']);
+    same(['Batch work', 'Import 40 photos as JPEG', 'high', 'high'], [$seen['task_label'], $seen['summary'], $seen['asked_effort'], $seen['best']], 'what the person reads');
+    $byLevel = array_column($seen['options'], null, 'level');
+    ok($byLevel['high']['available'] && $byLevel['low']['available'] && !$byLevel['medium']['available'], 'levels with room');
+    same('Opus high', $byLevel['high']['agent']);
+    same(Models::Worst('claude-opus-5-5', Gateway::EstimateTokens(Gateway::Body($ask())), 16000), $byLevel['high']['worst'], 'the most it could cost there');
+    same(['Opus low', 'low'], [$r['agent'], $r['effort']], 'the person\'s level answered');
+    same(1, count($calls));
+    $g->Chat($app, ['task' => 'quick'] + $ask());
+    same(2, count($calls), 'a task that isn\'t costly isn\'t asked about (cost setting off)');
+
+    $g->whileWaiting = function (int $id) use ($g) { $g->approvals->Decide($id, false); };
+    refused(fn() => $g->Chat($app, ['task' => 'batch'] + $ask()), 'rejected');
+    same(2, count($calls), 'nothing sent');
+    same('refused', $g->usage->Recent(1)[0]['status']);
+
+    $g->whileWaiting = null;
+    $g->approvalWait = 0;
+    refused(fn() => $g->Chat($app, ['task' => 'batch'] + $ask()), 'not_confirmed');
+    $g->approvalWait = Approvals::WAIT;
+
+    $g->whileWaiting = function (int $id) use ($g) {
+        try { $g->approvals->Decide($id, true, 'medium'); throw new \RuntimeException('accepted a level with no room'); }
+        catch (\InvalidArgumentException) { }
+        $g->approvals->Decide($id, true, 'high', true);
+    };
+    same('Opus high', $g->Chat($app, ['task' => 'batch'] + $ask())['agent']);
+    same('never', $g->apps->Task($app['id'], 'batch')['ask'], '"Don\'t ask again" sticks to the task');
+    $g->whileWaiting = function () { throw new \RuntimeException('asked'); };
+    $g->Chat($app, ['task' => 'batch'] + $ask());
+    ok(!$g->approvals->Decide(1, true, 'low'), 'an answered one can\'t be answered again');
+});
+
+test('asking first: by cost, on request, and the best level with room', function () use (&$calls, $ask) {
+    $g = world();
+    $calls = [];
+    agent($g, 'Opus medium', 'medium', 5);
+    agent($g, 'Opus high', 'high', 0.05);
+    $app = app($g, 'com.example.notes', [['name' => 'write', 'effort' => 'high']]);
+    $asked = [];
+    $g->whileWaiting = function (int $id) use ($g, &$asked) { $p = $g->approvals->Get($id); $asked[] = $p['best']; $g->approvals->Decide($id, true, $p['best']); };
+    $g->Chat($app, ['task' => 'write'] + $ask());
+    same([], $asked, 'cost setting off, task not costly: not asked');
+    $g->Chat($app, ['task' => 'write', 'confirm' => true] + $ask());
+    same(['medium'], $asked, 'the app asked for it: High\'s budget can\'t hold this one, so Medium is offered first');
+    $g->db->SetSetting('confirm_over_micros', 1_000_000);
+    $g->Chat($app, ['task' => 'write'] + $ask());
+    same(1, count($asked), 'under $1: not asked');
+    $g->db->SetSetting('confirm_over_micros', 0);
+    $g->Chat($app, ['task' => 'write'] + $ask());
+    same(2, count($asked), 'over $0: asked');
+    $t = $g->apps->Task($app['id'], 'write');
+    $g->apps->SetAsk($t['id'], 'never');
+    $g->Chat($app, ['task' => 'write'] + $ask());
+    same(2, count($asked), 'the person said never for this task');
+    $g->apps->SetAsk($t['id'], null);
+    $g->db->SetSetting('confirm_over_micros', -1);
+    $g->apps->SetAsk($t['id'], 'always');
+    $g->Chat($app, ['task' => 'write'] + $ask());
+    same(3, count($asked), 'the person said always');
+    $g->agents->SetEnabled($g->agents->ByName('Opus medium')['id'], false);
+    refused(fn() => $g->Chat($app, ['task' => 'write'] + $ask()), 'no_capacity');
+    same(3, count($asked), 'nothing has room: refused without asking');
 });
 
 echo "\n$passed passed, $failed failed\n";

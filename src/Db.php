@@ -9,7 +9,7 @@ namespace XeAgent;
  */
 final class Db
 {
-    public const VERSION = 1;
+    public const VERSION = 2;
     private \SQLite3 $db;
 
     public function __construct(string $file)
@@ -102,6 +102,33 @@ final class Db
                 CREATE INDEX IF NOT EXISTS requests_agent_day ON requests (agent_id, day);
                 CREATE INDEX IF NOT EXISTS requests_status ON requests (status);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                SQL);
+        }
+        if ($have < 2)
+        {
+            // Abilities a task needs, whether the app calls it costly, the person's "ask me first" choice, and the
+            // requests waiting for the person to approve them.
+            $this->db->exec(<<<SQL
+                ALTER TABLE tasks ADD COLUMN needs TEXT NOT NULL DEFAULT '[]';
+                ALTER TABLE tasks ADD COLUMN app_costly INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE tasks ADD COLUMN ask TEXT;
+                CREATE TABLE IF NOT EXISTS approvals (
+                    id INTEGER PRIMARY KEY,
+                    app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+                    task TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    pictures INTEGER NOT NULL DEFAULT 0,
+                    asked_effort TEXT NOT NULL,
+                    options TEXT NOT NULL,
+                    best TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'waiting',
+                    effort TEXT,
+                    dont_ask INTEGER NOT NULL DEFAULT 0,
+                    window TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    decided_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS approvals_status ON approvals (status);
                 SQL);
         }
         $this->db->exec('PRAGMA user_version = ' . self::VERSION);

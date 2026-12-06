@@ -6,13 +6,16 @@
  * For apps (phpxe-desktop's local API: only programs of this OS user that read the advert's secret get here):
  *   POST /v1/hello      {app, name, description?, tasks: [{name, label?, description?, effort?, strict?}]}
  *   GET  /v1/status
- *   POST /v1/chat       {task, messages, system?, schema?, max_tokens?, effort?, strict?, agent?}
+ *   POST /v1/chat       {task, messages, system?, schema?, max_tokens?, effort?, strict?, agent?, confirm?, summary?}
+ *                       (a costly one waits while the person approves it in xe-agent's own window: /approve)
  *   Apps send their key in X-Xe-Agent-Key (from their hello). Answers are JSON; errors {error: {type, message}}.
  *
  * For the window:
  *   GET  /                                   the page (drawn by js/agent.js)
- *   GET  /api/overview, /api/apps/{id}, /api/agents, /api/activity?before=&app=&agent=
+ *   GET  /approve?id=                         the window asking the person to approve a costly request
+ *   GET  /api/overview, /api/apps/{id}, /api/agents, /api/activity?before=&app=&agent=, /api/approvals[/{id}]
  *   POST /api/apps/{id}/status|limits|delete, /api/tasks/{id}, /api/agents/save, /api/agents/{id}/move|enable|delete|check,
+ *        /api/approvals/{id} {approve, effort, dont_ask},
  *        /api/settings
  *   POSTs need header X-Xe-Agent: 1 and a local Host.
  *
@@ -27,6 +30,7 @@ use Phpxe\Desktop\LocalApi;
 use XeAgent\Agents;
 use XeAgent\ApiError;
 use XeAgent\Apps;
+use XeAgent\Approvals;
 use XeAgent\Claude;
 use XeAgent\Clock;
 use XeAgent\Db;
@@ -68,18 +72,40 @@ $agents = new Agents($db, "$dataDir/keys.json");
 $usage = new Usage($db);
 $gateway = new Gateway($db, $apps, $agents, $usage);
 
-/** The tray's tooltip (today's spending) and whether it asks for attention (an app waiting). */
+/** The tray's tooltip (today's spending) and whether it asks for attention (an app or a request waiting). */
 $tray = function () use ($desktop, $db, $usage) {
     if (!$desktop)
         return;
     $t = $usage->Totals();
     $waiting = (int)$db->Value("SELECT COUNT(*) FROM apps WHERE status = 'pending'");
+    $asks = (int)$db->Value("SELECT COUNT(*) FROM approvals WHERE status = 'waiting'");
     $tip = sprintf('xe-agent · $%.2f today · %d %s', $t['spent'] / 1e6, $t['requests'], $t['requests'] === 1 ? 'request' : 'requests');
     if ($waiting)
         $tip .= " · $waiting waiting";
-    try { Desktop::SetTray($tip, $waiting > 0); } catch (\Throwable) { }
+    if ($asks)
+        $tip .= " · $asks to approve";
+    try { Desktop::SetTray($tip, $waiting + $asks > 0); } catch (\Throwable) { }
 };
 $gateway->afterRequest = \Closure::fromCallable($tray);
+
+// A costly request: a small window of xe-agent's own asks the person (an app can't answer it for them).
+$gateway->onApproval = function (array $p) use ($desktop, $gateway, $tray) {
+    if (!$desktop)
+        return;
+    $tray();
+    try { Desktop::Notify("{$p['app_name']} asks to use AI", $p['summary'] !== '' ? $p['summary'] : 'Approve or reject it in xe-agent.'); } catch (\Throwable) { }
+    $label = Desktop::OpenWindow('/approve?id=' . $p['id'], ['label' => 'approve-' . $p['id'], 'title' => "Approve · {$p['app_name']}", 'width' => 500, 'height' => 600, 'resizable' => true]);
+    $gateway->approvals->SetWindow($p['id'], $label);
+    try { Desktop::Call('window.alwaysOnTop', ['label' => $label, 'on' => true]); } catch (\Throwable) { }
+    try { Desktop::Call('window.focus', ['label' => $label]); } catch (\Throwable) { }
+};
+$closeApproval = function (array $p) use ($desktop, $tray) {
+    if (!$desktop || ($p['window'] ?? '') === '')
+        return;
+    try { Desktop::CloseWindow($p['window']); } catch (\Throwable) { }
+    $tray();
+};
+$gateway->onApprovalEnded = \Closure::fromCallable($closeApproval);
 
 // Working on the page without spending anything: XEAGENT_FAKE_CLAUDE=1 (outside phpxe-desktop only) answers every call
 // with a short made-up reply and accepts keys that start with sk-ant-.
@@ -164,11 +190,12 @@ if ($method === 'GET')
                 'apps' => array_map($appView, $apps->List()),
                 'days' => $usage->Days(14),
                 'recent' => $usage->Recent(8),
+                'approvals' => $gateway->approvals->Waiting(),
                 'resets_at' => Clock::Midnight(),
                 'meta' => [
                     'levels' => Effort::LEVELS, 'labels' => Effort::LABELS,
                     'models' => array_map(fn($m) => ['label' => $m['label'], 'in' => $m['in'], 'out' => $m['out']], Models::CLAUDE),
-                    'default_model' => Models::DEFAULT, 'desktop' => $desktop,
+                    'default_model' => Models::DEFAULT, 'desktop' => $desktop, 'abilities' => Models::ABILITIES,
                 ],
             ]);
         case ($id = $routeId('~^/api/apps/(\d+)$~')) !== null:
@@ -187,15 +214,21 @@ if ($method === 'GET')
             $before = isset($_GET['before']) ? (int)$_GET['before'] : null;
             $col = isset($_GET['app']) ? 'app_id' : (isset($_GET['agent']) ? 'agent_id' : null);
             json_out(['requests' => $usage->Recent(60, $col, $col ? (int)($_GET['app'] ?? $_GET['agent']) : null, $before)]);
+        case $path === '/api/approvals':
+            json_out(['approvals' => $gateway->approvals->Waiting()]);
+        case ($id = $routeId('~^/api/approvals/(\d+)$~')) !== null:
+            json_out(['approval' => $gateway->approvals->Get($id) ?? json_out(['error' => 'There\'s no such request.'], 404), 'wait' => Approvals::WAIT]);
         case $path === '/api/settings':
             $auto = null;
             if ($desktop)
                 try { $auto = Desktop::Autostart(); } catch (\Throwable) { }
-            json_out(['default_limit_usd' => $money((int)$db->Setting('default_limit_micros', 1_000_000)), 'autostart' => $auto, 'data' => $dataDir]);
+            $over = (int)$db->Setting('confirm_over_micros', Gateway::CONFIRM_OVER);
+            json_out(['default_limit_usd' => $money((int)$db->Setting('default_limit_micros', 1_000_000)), 'autostart' => $auto, 'data' => $dataDir,
+                'confirm_over_usd' => $over < 0 ? null : $money($over)]);
         case str_starts_with($path, '/api/'):
             json_out(['error' => 'No such thing.'], 404);
     }
-    if ($path !== '/')
+    if ($path !== '/' && $path !== '/approve')
         json_out(['error' => 'No such thing.'], 404);
     $tray();
     if (!is_file(dirname(__DIR__) . '/build/index.php'))
@@ -205,7 +238,7 @@ if ($method === 'GET')
         exit;
     }
     header('Cache-Control: no-store');
-    (new AssemblyLoader(dirname(__DIR__) . '/build', new PhpImporter()))->Context('index')->Execute();
+    (new AssemblyLoader(dirname(__DIR__) . '/build', new PhpImporter()))->Context($path === '/approve' ? 'approve' : 'index')->Execute();
     exit;
 }
 
@@ -238,7 +271,14 @@ if ($method === 'POST' && str_starts_with($path, '/api/'))
                 $strict = isset($b['strict']) && $b['strict'] !== '' && $b['strict'] !== null ? (bool)$b['strict'] : null;
                 $effort = isset($b['effort']) && $b['effort'] !== '' ? (string)$b['effort'] : null;
                 $apps->SetTask($id, $effort, $strict, $agentId);
+                if (array_key_exists('ask', $b))
+                    $apps->SetAsk($id, $b['ask'] === '' || $b['ask'] === null ? null : (string)$b['ask']);
                 json_out(['ok' => true, 'task' => $apps->TaskById($id)]);
+            case ($id = $routeId('~^/api/approvals/(\d+)$~')) !== null:
+                $answered = $gateway->approvals->Decide($id, !empty($b['approve']), isset($b['effort']) ? (string)$b['effort'] : null, !empty($b['dont_ask']));
+                $p = $gateway->approvals->Get($id);
+                $closeApproval($p);
+                json_out(['ok' => $answered, 'approval' => $p] + ($answered ? [] : ['note' => 'It was already answered, or it waited too long.']));
             case $path === '/api/agents/save':
                 $id = isset($b['id']) && $b['id'] ? (int)$b['id'] : null;
                 $key = trim((string)($b['key'] ?? ''));
@@ -271,6 +311,13 @@ if ($method === 'POST' && str_starts_with($path, '/api/'))
                     if ($m === null)
                         json_out(['error' => 'The limit is an amount in US dollars (0 = none).'], 422);
                     $db->SetSetting('default_limit_micros', $m);
+                }
+                if (array_key_exists('confirm_over_usd', $b))
+                {
+                    $m = $b['confirm_over_usd'] === null || $b['confirm_over_usd'] === '' ? -1 : Agents::Micros($b['confirm_over_usd']);
+                    if ($m === null)
+                        json_out(['error' => 'The amount is in US dollars (0 = ask every time).'], 422);
+                    $db->SetSetting('confirm_over_micros', $m);
                 }
                 if (array_key_exists('autostart', $b) && $desktop)
                     Desktop::Autostart((bool)$b['autostart']);

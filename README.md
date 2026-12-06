@@ -39,6 +39,23 @@ A request names a task, and may ask for an effort level.
 5. Nobody has room → the app gets `no_capacity` (or `app_limit`) with the reason and when budgets start again
    (midnight, your time).
 
+**Abilities.** Each model says what it can do: `vision` (sees pictures) and `schema` (answers in a set format). A
+request only goes to agents that can do what it needs: the task's `needs`, plus `vision` when it sends pictures and
+`schema` when it sends a schema. The window shows each agent's abilities.
+
+### Asking you first
+
+A costly request waits for you. xe-agent opens a small window of its own (always on top, with a notification) when:
+the app calls the task `costly`, or the request says `confirm`, or it could cost more than your "Ask me first over"
+amount (Settings; $0.02 to start, off = never by cost). Each task has its own **Ask me first** in the window: as set
+(the rules above), always, or never.
+
+The window shows the app, the task, what the app says it's about to do and how many pictures it sends, and every
+effort level with the agent that would answer and the most it could cost. The best level is picked for you: the one
+asked for when it has room, else the highest below it with room (a used-up budget, say), else the nearest above.
+Choose another, then **Approve** or **Reject**; "Don't ask again" sets that task to never. The app's call waits up to 5
+minutes, then it's refused as not confirmed.
+
 Effort levels, lowest first: `low`, `medium`, `high`, `xhigh`, `max`. When an app doesn't send `max_tokens`, the
 level decides: 4096, 8192, 16000, 32000, 64000.
 
@@ -66,7 +83,7 @@ try {
     $r = $ai->Ask('summarize', $note, ['system' => 'Summarize in two sentences.']);
     echo $r['text'];
 } catch (XeAgentError $e) {
-    // $e->type: pending | blocked | app_limit | no_capacity | bad_request | provider_error | unavailable
+    // $e->type: pending | blocked | rejected | not_confirmed | app_limit | no_capacity | bad_request | provider_error | unavailable
 }
 
 $tags = $ai->Ask('tags', 'Tag this photo.', [
@@ -80,11 +97,12 @@ $tags = $ai->Ask('tags', 'Tag this photo.', [
 
 | | |
 |---|---|
-| `POST /v1/hello` | `{app, name, description?, tasks: [{name, label?, description?, effort?, strict?}]}` → `{app, status, tasks, key?}`. Say it at every start (it keeps your tasks current). `key` comes only when one is issued: keep it. Without your key (lost, or someone else using your id) a new key is issued and the app waits for the person again. |
-| `GET /v1/status` | `{status, limit_reached, requests_today, tasks: [{name, effort, strict, changed}], levels: {low: bool, …}, resets_at}`: which effort levels have room right now. |
-| `POST /v1/chat` | `{task, messages: [{role, content}], system?, schema?, max_tokens?, effort?, strict?, agent?}` → `{id, text, data?, stop, effort, asked_effort, stepped_down, agent, usage: {input_tokens, output_tokens}, cost_usd}`. `content` is text or a list of `{type: "text", text}` / `{type: "image", media_type, data}` (base64 JPEG, PNG, GIF, WebP). The last message is the user's. With `schema` (a JSON schema of an object) the answer is that JSON, parsed in `data`. `stop`: `end`, `max_tokens` (cut short) or `refusal` (the model declined; `text` is empty). |
+| `POST /v1/hello` | `{app, name, description?, tasks: [{name, label?, description?, effort?, strict?, needs?, costly?}]}` (`needs`: a list of abilities, `vision` / `schema`; `costly`: always ask the person first) → `{app, status, tasks, key?}`. Say it at every start (it keeps your tasks current). `key` comes only when one is issued: keep it. Without your key (lost, or someone else using your id) a new key is issued and the app waits for the person again. |
+| `GET /v1/status` | `{status, limit_reached, requests_today, tasks: [{name, effort, strict, changed}], levels: {low: bool, …}, abilities: {vision: bool, schema: bool}, resets_at}`: which effort levels have room right now and which abilities some agent offers. |
+| `POST /v1/chat` | `{task, messages: [{role, content}], system?, schema?, max_tokens?, effort?, strict?, agent?, summary?, confirm?}` → `{id, text, data?, stop, effort, asked_effort, stepped_down, agent, usage: {input_tokens, output_tokens}, cost_usd}`. `content` is text or a list of `{type: "text", text}` / `{type: "image", media_type, data}` (base64 JPEG, PNG, GIF, WebP). The last message is the user's. With `schema` (a JSON schema of an object) the answer is that JSON, parsed in `data`. `stop`: `end`, `max_tokens` (cut short) or `refusal` (the model declined; `text` is empty). `summary` = one line for the person when they're asked first (what you're about to do); `confirm: true` = ask them whatever it costs. `effort` in the answer is the level they approved. |
 
-Errors are `{error: {type, message, resets_at?}}` with a status: `unknown_app` 401, `pending` / `blocked` 403,
+Errors are `{error: {type, message, resets_at?}}` with a status: `unknown_app` 401, `pending` / `blocked` / `rejected` (the person said no) 403,
+`not_confirmed` 408 (nobody answered in time),
 `bad_request` 422, `app_limit` 429, `no_capacity` 503, `provider_error` 502.
 
 ## Working on it
@@ -111,6 +129,7 @@ file (`.github/workflows/release.yml`, `bin/release.sh`).
 | `src/Gateway.php` | The `/v1` API: hello, status, chat; routing by effort, holding budgets, failover. |
 | `src/Agents.php`, `src/Models.php`, `src/Effort.php` | Agents (keys in `keys.json`, 0600), models and prices, effort levels. |
 | `src/Apps.php` | Apps, their keys, status, limits and tasks. |
+| `src/Approvals.php`, `pages/approve.html`, `public/js/approve.js` | Requests waiting for you, and their window. |
 | `src/Usage.php` | What was spent, per day (your time zone, `src/Clock.php`). |
 | `src/Claude.php`, `src/Sse.php`, `src/ProviderError.php` | The Claude API (streamed, raw HTTP). |
 | `src/Db.php` | SQLite (`agent.sqlite` in the data folder). |

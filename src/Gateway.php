@@ -13,6 +13,14 @@ namespace XeAgent;
  * it's switched off, has no key, or its day's budget can't hold the most this call can cost; the call is refused when
  * the app's own daily limits can't. When an agent fails on its side (overloaded, rate limited, a bad key), the next
  * candidate answers.
+ *
+ * Abilities: a request only goes to agents whose model has what it needs (the task's `needs`, `vision` when it sends
+ * pictures, `schema` when it asks for one).
+ *
+ * Asking first: a costly request (the task is `costly`, the request says `confirm`, or it could cost more than the
+ * person's setting `confirm_over_micros`; the person's task choice `ask` always | never wins) waits for the person to
+ * approve it in xe-agent, at an effort level they pick (Approvals): the highest level at or below the one asked for
+ * that has room is offered first. Rejected = `rejected`, unanswered = `not_confirmed`.
  */
 final class Gateway
 {
@@ -22,11 +30,22 @@ final class Gateway
     /** Tokens counted for a picture before it's sent (the API counts at most ~1,600 for a full-size one). */
     public const IMAGE_TOKENS = 2000;
 
+    /** Asking first: over this, by default (micro-dollars, the most a request could cost; below 0 = never by cost). */
+    public const CONFIRM_OVER = 20_000;
+
     /** Called after every answer or refusal (the window's tray tooltip). */
     public ?\Closure $afterRequest = null;
+    /** Called with a new approval (index.php opens its window); and with one that has ended (it closes it). */
+    public ?\Closure $onApproval = null;
+    public ?\Closure $onApprovalEnded = null;
+    /** Called while an approval waits (tests answer it there). */
+    public ?\Closure $whileWaiting = null;
+    public int $approvalWait = Approvals::WAIT;
+    public readonly Approvals $approvals;
 
     public function __construct(public readonly Db $db, public readonly Apps $apps, public readonly Agents $agents, public readonly Usage $usage)
     {
+        $this->approvals = new Approvals($db);
     }
 
     /** POST /v1/hello */
@@ -49,9 +68,11 @@ final class Gateway
         $levels = [];
         foreach (Effort::LEVELS as $level)
             $levels[$level] = false;
+        $abilities = [];
         foreach ($this->agents->List() as $a)
             if ($a['enabled'] && $a['has_key'])
             {
+                $abilities = array_merge($abilities, $a['abilities']);
                 $t = $this->usage->Today('agent_id', $a['id']);
                 if ($t['spent'] + $t['held'] < $a['budget_micros'])
                     $levels[$a['effort']] = true;
@@ -59,12 +80,13 @@ final class Gateway
         return [
             'app' => $app['slug'], 'status' => $app['status'], 'message' => self::StatusMessage($app['status']),
             'limit_reached' => $limitReached, 'requests_today' => $today['requests'],
-            'tasks' => $this->TaskList($app['id']), 'levels' => $levels, 'resets_at' => gmdate('c', Clock::Midnight()),
+            'tasks' => $this->TaskList($app['id']), 'levels' => $levels,
+            'abilities' => array_values(array_intersect(array_keys(Models::ABILITIES), $abilities)), 'resets_at' => gmdate('c', Clock::Midnight()),
         ];
     }
 
     /**
-     * POST /v1/chat. $in: task, messages, system?, schema?, max_tokens?, effort?, strict?, agent?
+     * POST /v1/chat. $in: task, messages, system?, schema?, max_tokens?, effort?, strict?, agent?, confirm?, summary?
      * @return array text, data (with a schema), stop (end | max_tokens | refusal), effort, stepped_down, agent, usage, cost_usd
      */
     public function Chat(array $app, array $in): array
@@ -82,6 +104,7 @@ final class Gateway
         $strict = $task['strict'] ?? (isset($in['strict']) ? (bool)$in['strict'] : $task['app_strict']);
         $body = self::Body($in);
         $prompt = self::EstimateTokens($body);
+        $needs = self::Needs($task, $body, $in);
 
         $refuse = function (string $type, string $message, int $status, array $extra = []) use ($app, $taskName, $effort): never {
             $this->db->Exec("INSERT INTO requests (app_id, task, asked_effort, status, reason, day, started_at, finished_at) VALUES (?, ?, ?, 'refused', ?, ?, ?, ?)",
@@ -94,15 +117,41 @@ final class Gateway
         if ($app['limit_requests'] > 0 && $today['requests'] >= $app['limit_requests'])
             $refuse('app_limit', "{$app['name']} has made its {$app['limit_requests']} requests for today.", 429, ['resets_at' => gmdate('c', Clock::Midnight())]);
 
-        $candidates = $this->Candidates($task, $in['agent'] ?? null, $effort, $strict);
+        $able = fn(array $list) => array_values(array_filter($list, fn($a) => !array_diff($needs, $a['abilities'])));
+        $all = $this->Candidates($task, $in['agent'] ?? null, $effort, $strict);
+        $candidates = $able($all);
         if ($candidates === [])
-            $refuse('no_capacity', $strict ? "No agent works at $effort effort (and this task must run at it)." : "No agent works at $effort effort or below.", 503);
+            $refuse('no_capacity', $all !== [] ? 'None of your agents that could take it ' . self::NeedsText($needs) . '.'
+                : ($strict ? "No agent works at $effort effort (and this task must run at it)." : "No agent works at $effort effort or below."), 503);
+
+        if ($this->MustAsk($task, $in, $candidates[0], $prompt))
+        {
+            [$options, $best] = $this->Options($app, $task, $in, $needs, $prompt, $effort, $strict);
+            if ($best === null)
+                $refuse('no_capacity', 'No agent has room for it today.', 503, ['resets_at' => gmdate('c', Clock::Midnight())]);
+            $summary = trim(mb_substr(preg_replace('/\s+/u', ' ', (string)($in['summary'] ?? '')), 0, 300));
+            $id = $this->approvals->Create($app['id'], $taskName, $summary, self::Pictures($body), $effort, $options, $best);
+            if ($this->onApproval !== null)
+                try { ($this->onApproval)($this->approvals->Get($id)); } catch (\Throwable) { }
+            $p = $this->approvals->Wait($id, $this->approvalWait, 0.25, $this->whileWaiting);
+            if ($this->onApprovalEnded !== null)
+                try { ($this->onApprovalEnded)($p); } catch (\Throwable) { }
+            if ($p['status'] === 'rejected')
+                $refuse('rejected', 'You said no to this in xe-agent.', 403);
+            if ($p['status'] !== 'approved')
+                $refuse('not_confirmed', 'Nobody answered in xe-agent in time, so it wasn\'t sent.', 408);
+            if ($p['dont_ask'] ?? false)
+                $this->apps->SetAsk($task['id'], 'never');
+            // The person's level: that one first, then (unless the task is strict) below it if it fails there.
+            $effort = (string)$p['effort'];
+            $candidates = $able($this->Candidates($task, $in['agent'] ?? null, $effort, $strict));
+        }
 
         $why = [];
         $appLimited = false;
         foreach ($candidates as $agent)
         {
-            $maxTokens = min((int)($in['max_tokens'] ?? 0) ?: Effort::MAX_TOKENS[$agent['effort']], Models::CLAUDE[$agent['model']]['max_out']);
+            $maxTokens = self::MaxTokens($in, $agent);
             $worst = Models::Worst($agent['model'], $prompt, $maxTokens);
             $row = $this->Reserve($app, $agent, $taskName, $effort, $worst, $why, $appLimited);
             if ($row === null)
@@ -159,6 +208,101 @@ final class Gateway
         if ($appLimited)
             $refuse('app_limit', "{$app['name']} has reached its daily spending limit.", 429, ['resets_at' => gmdate('c', Clock::Midnight())]);
         $refuse('no_capacity', 'No agent can take this now: ' . implode('; ', array_slice($why, 0, 6)) . '.', 503, ['resets_at' => gmdate('c', Clock::Midnight())]);
+    }
+
+    /** Whether the person is asked first (see the class comment). */
+    private function MustAsk(array $task, array $in, array $first, int $prompt): bool
+    {
+        if (($task['ask'] ?? null) === 'never')
+            return false;
+        if (($task['ask'] ?? null) === 'always' || $task['app_costly'] || !empty($in['confirm']))
+            return true;
+        $over = (int)$this->db->Setting('confirm_over_micros', self::CONFIRM_OVER);
+        return $over >= 0 && Models::Worst($first['model'], $prompt, self::MaxTokens($in, $first)) > $over;
+    }
+
+    /**
+     * Every effort level for the approval: whether it can take the request now (an able agent with room in its
+     * budget, and room in the app's limit), which agent, the most it could cost. And the level offered first.
+     * @return array{0: list<array{level: string, label: string, available: bool, agent: string, worst: int, why: string}>, 1: ?string}
+     */
+    public function Options(array $app, array $task, array $in, array $needs, int $prompt, string $effort, bool $strict): array
+    {
+        $pin = $task['agent_id'] !== null ? $this->agents->Get($task['agent_id']) : null;
+        $all = $pin !== null ? [$pin] : $this->agents->List();
+        $appToday = $app['limit_micros'] > 0 ? $this->usage->Today('app_id', $app['id']) : null;
+        $options = [];
+        foreach (Effort::LEVELS as $level)
+        {
+            $o = ['level' => $level, 'label' => Effort::LABELS[$level], 'available' => false, 'agent' => '', 'worst' => 0, 'why' => 'No agent works at this level.'];
+            $lane = array_filter($all, fn($a) => $a['effort'] === $level && $a['enabled'] && $a['has_key']);
+            if ($lane && !array_filter($lane, fn($a) => !array_diff($needs, $a['abilities'])))
+                $o['why'] = 'Its agents can\'t ' . self::NeedsText($needs, false) . '.';
+            foreach ($lane as $a)
+            {
+                if (array_diff($needs, $a['abilities']))
+                    continue;
+                $worst = Models::Worst($a['model'], $prompt, self::MaxTokens($in, $a));
+                $t = $this->usage->Today('agent_id', $a['id']);
+                if ($t['spent'] + $t['held'] + $worst > $a['budget_micros'])
+                {
+                    $o['why'] = 'Today\'s budget is used up.';
+                    continue;
+                }
+                if ($appToday !== null && $appToday['spent'] + $appToday['held'] + $worst > $app['limit_micros'])
+                {
+                    $o['why'] = "{$app['name']}'s daily limit is reached.";
+                    continue;
+                }
+                $o = ['level' => $level, 'label' => Effort::LABELS[$level], 'available' => true, 'agent' => $a['name'], 'worst' => $worst, 'why' => ''];
+                break;
+            }
+            $options[] = $o;
+        }
+        $free = array_column(array_filter($options, fn($o) => $o['available']), 'level');
+        $best = null;
+        foreach (Effort::Ladder($effort, $strict) as $level)
+            if (in_array($level, $free, true))
+                return [$options, $level];
+        // Nothing at what was asked (or below it, when it may step down): the nearest level above with room, else
+        // (a strict task) the nearest below.
+        foreach ($free as $level)
+            if (Effort::Rank($level) > Effort::Rank($effort))
+                return [$options, $level];
+        $best = $free === [] ? null : $free[count($free) - 1];
+        return [$options, $best];
+    }
+
+    private static function MaxTokens(array $in, array $agent): int
+    {
+        return min((int)($in['max_tokens'] ?? 0) ?: Effort::MAX_TOKENS[$agent['effort']], Models::CLAUDE[$agent['model']]['max_out']);
+    }
+
+    /** What a request needs: the task's needs, vision for pictures, schema for a schema. @return list<string> */
+    public static function Needs(array $task, array $body, array $in): array
+    {
+        $needs = $task['needs'] ?? [];
+        if (self::Pictures($body) > 0)
+            $needs[] = 'vision';
+        if (isset($in['schema']))
+            $needs[] = 'schema';
+        return array_values(array_unique($needs));
+    }
+
+    private static function NeedsText(array $needs, bool $long = true): string
+    {
+        $words = array_map(fn($n) => ['vision' => 'see pictures', 'schema' => 'answer in a set format'][$n] ?? $n, $needs);
+        return ($long ? 'can ' : '') . implode(' and ', $words);
+    }
+
+    private static function Pictures(array $body): int
+    {
+        $n = 0;
+        foreach ($body['messages'] as $m)
+            if (is_array($m['content']))
+                foreach ($m['content'] as $p)
+                    $n += $p['type'] === 'image' ? 1 : 0;
+        return $n;
     }
 
     /** The agents to try, in order. @return list<array> */

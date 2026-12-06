@@ -9,8 +9,9 @@ namespace XeAgent;
  * key (a lost key, or another program using the same id) issues a new key and puts it back to waiting: an id can't be
  * taken over without the person noticing.
  *
- * Tasks: what an app asks for, each with the app's own default effort and whether it must run at that level. The
- * person may override each (effort, strict, a pinned agent); the person's choice always wins.
+ * Tasks: what an app asks for, each with the app's own default effort, whether it must run at that level, the
+ * abilities it needs (`needs`: Models::ABILITIES) and whether it's costly (`costly`: the person approves each one).
+ * The person may override each (effort, strict, a pinned agent, `ask` always | never); the person's choice always wins.
  */
 final class Apps
 {
@@ -140,6 +141,14 @@ final class Apps
             [$effort, $strict === null ? null : ($strict ? 1 : 0), $agentId ?: null, $id]);
     }
 
+    /** Whether xe-agent asks the person before running this task: 'always', 'never' or null (by cost, and the app's costly). */
+    public function SetAsk(int $id, ?string $ask): void
+    {
+        if ($ask !== null && !in_array($ask, ['always', 'never'], true))
+            throw new \InvalidArgumentException('Ask is always, never or by cost.');
+        $this->db->Exec('UPDATE tasks SET ask = ? WHERE id = ?', [$ask, $id]);
+    }
+
     /** A task an app asks for: added when new, its defaults updated (the person's own choices are kept). */
     public function DeclareTask(int $appId, array $t): array
     {
@@ -149,17 +158,19 @@ final class Apps
         $strict = !empty($t['strict']) ? 1 : 0;
         $label = trim(mb_substr((string)($t['label'] ?? ''), 0, 80));
         $description = trim(mb_substr((string)($t['description'] ?? ''), 0, 300));
+        $needs = json_encode(array_values(array_unique($t['needs'] ?? [])));
+        $costly = !empty($t['costly']) ? 1 : 0;
         $have = $this->db->One('SELECT id FROM tasks WHERE app_id = ? AND name = ?', [$appId, $name]);
         if ($have === null)
         {
             if ((int)$this->db->Value('SELECT COUNT(*) FROM tasks WHERE app_id = ?', [$appId]) >= self::MAX_TASKS)
                 throw new ApiError('bad_request', 'An app can have up to ' . self::MAX_TASKS . ' tasks.', 422);
-            $this->db->Exec('INSERT INTO tasks (app_id, name, label, description, app_effort, app_strict, created_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                [$appId, $name, $label, $description, $effort, $strict, Clock::Stamp(), Clock::Stamp()]);
+            $this->db->Exec('INSERT INTO tasks (app_id, name, label, description, app_effort, app_strict, needs, app_costly, created_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [$appId, $name, $label, $description, $effort, $strict, $needs, $costly, Clock::Stamp(), Clock::Stamp()]);
         }
         else
-            $this->db->Exec('UPDATE tasks SET label = ?, description = ?, app_effort = ?, app_strict = ?, seen_at = ? WHERE id = ?',
-                [$label, $description, $effort, $strict, Clock::Stamp(), $have['id']]);
+            $this->db->Exec('UPDATE tasks SET label = ?, description = ?, app_effort = ?, app_strict = ?, needs = ?, app_costly = ?, seen_at = ? WHERE id = ?',
+                [$label, $description, $effort, $strict, $needs, $costly, Clock::Stamp(), $have['id']]);
         return $this->Task($appId, $name);
     }
 
@@ -169,6 +180,8 @@ final class Apps
             throw new ApiError('bad_request', 'Each task needs a "name": lowercase letters, digits, dots, dashes (e.g. "caption").', 422);
         if (isset($t['effort']) && !Effort::Valid($t['effort']))
             throw new ApiError('bad_request', 'A task\'s "effort" is one of ' . implode(', ', Effort::LEVELS) . '.', 422);
+        if (isset($t['needs']) && (!is_array($t['needs']) || !array_is_list($t['needs']) || array_diff($t['needs'], array_keys(Models::ABILITIES))))
+            throw new ApiError('bad_request', 'A task\'s "needs" is a list of: ' . implode(', ', array_keys(Models::ABILITIES)) . '.', 422);
     }
 
     private static function NewKey(): string
@@ -191,8 +204,10 @@ final class Apps
 
     private static function TaskView(array $row): array
     {
-        foreach (['id', 'app_id', 'app_strict'] as $k)
+        foreach (['id', 'app_id', 'app_strict', 'app_costly'] as $k)
             $row[$k] = (int)$row[$k];
+        $row['app_costly'] = (bool)$row['app_costly'];
+        $row['needs'] = json_decode((string)$row['needs'], true) ?: [];
         $row['app_strict'] = (bool)$row['app_strict'];
         $row['strict'] = $row['strict'] === null ? null : (bool)$row['strict'];
         $row['agent_id'] = $row['agent_id'] === null ? null : (int)$row['agent_id'];

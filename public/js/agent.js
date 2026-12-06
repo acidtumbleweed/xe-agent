@@ -106,6 +106,9 @@ const views = {
         <p><b>${h(a.name)}</b> <span class="muted mono">${h(a.slug)}</span> wants to use your agents.${a.description ? ' ' + h(a.description) : ''}</p>
         <div class="actions"><button class="primary" data-status="allowed" data-id="${a.id}">Allow</button><button data-status="blocked" data-id="${a.id}">Block</button>
         <button class="link" data-app="${a.id}">Its tasks and limits</button></div></div>`).join('')}
+      ${o.approvals.map((p) => `<div class="box waiting"><h3>Waiting for your approval</h3>
+        <p><b>${h(p.app_name)}</b>: ${h(p.task_label || p.task)}${p.summary ? ` · <span class="muted">${h(p.summary)}</span>` : ''}</p>
+        <div class="actions"><button class="primary" data-approval="${p.id}">Approve or reject…</button></div></div>`).join('')}
       <div class="stats">
         <div class="stat"><b>${usd(t.spent)}</b><span>spent of ${usd(t.budget)} in budgets</span></div>
         <div class="stat"><b>${t.requests}</b><span>${t.requests === 1 ? 'request' : 'requests'} answered</span></div>
@@ -147,6 +150,11 @@ const views = {
     const s = await get('/api/settings');
     main.innerHTML = `
       <div class="head"><div class="head-text"><h2>Settings</h2></div></div>
+      <div class="box"><h3>Ask me first</h3>
+        <form class="inline" data-confirm-over>
+          <label class="field">Before a request that could cost more than (US $) <input name="confirm_over_usd" value="${s.confirm_over_usd ?? ''}" inputmode="decimal" placeholder="only costly tasks"></label>
+          <button type="submit">Save</button></form>
+        <p class="small muted">A small window asks you to approve it and pick its effort (the best level with room starts chosen). 0 = every request; empty = only tasks the app calls costly. Each task can say otherwise on its app's page.</p></div>
       <div class="box"><h3>New apps</h3>
         <form class="inline" data-default-limit>
           <label class="field">Daily limit for a new app (US $) <input name="default_limit_usd" value="${h(s.default_limit_usd)}" inputmode="decimal"></label>
@@ -168,6 +176,10 @@ $answer = $agent->Request('POST', '/v1/chat', [...]);           // with X-Xe-Age
       e.preventDefault();
       try { await post('/api/settings', { default_limit_usd: e.target.default_limit_usd.value }); toast('Saved.'); } catch (err) { toast(err.message, true); }
     });
+    qs('[data-confirm-over]', main).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { await post('/api/settings', { confirm_over_usd: e.target.confirm_over_usd.value.trim() }); toast('Saved.'); } catch (err) { toast(err.message, true); }
+    });
     qs('[data-autostart]', main)?.addEventListener('change', async (e) => {
       try { await post('/api/settings', { autostart: e.target.checked }); toast(e.target.checked ? 'It starts when you log in.' : 'It won\'t start by itself.'); } catch (err) { toast(err.message, true); e.target.checked = !e.target.checked; }
     });
@@ -182,6 +194,8 @@ $answer = $agent->Request('POST', '/v1/chat', [...]);           // with X-Xe-Age
       <option value="">${h(label(t.app_effort))} (app's choice)</option>${levels.map((l) => `<option value="${l}" ${t.effort === l ? 'selected' : ''}>${h(label(l))}</option>`).join('')}</select>`;
     const strictSelect = (t) => `<select data-task-strict="${t.id}" aria-label="Step down for ${h(t.name)}">
       <option value="">${t.app_strict ? 'Refuse' : 'Step down'} (app's choice)</option><option value="0" ${t.strict === false ? 'selected' : ''}>Step down</option><option value="1" ${t.strict === true ? 'selected' : ''}>Refuse</option></select>`;
+    const askSelect = (t) => `<select data-task-ask="${t.id}" aria-label="Ask first for ${h(t.name)}">
+      <option value="">${t.app_costly ? 'Every time (costly)' : 'When it could cost more'}</option><option value="always" ${t.ask === 'always' ? 'selected' : ''}>Every time</option><option value="never" ${t.ask === 'never' ? 'selected' : ''}>Never</option></select>`;
     const agentSelect = (t) => `<select data-task-agent="${t.id}" aria-label="Agent for ${h(t.name)}">
       <option value="">By effort (any agent)</option>${d.agents.map((g) => `<option value="${g.id}" ${t.agent_id === g.id ? 'selected' : ''}>${h(g.name)}</option>`).join('')}</select>`;
     main.innerHTML = `
@@ -202,12 +216,13 @@ $answer = $agent->Request('POST', '/v1/chat', [...]);           // with X-Xe-Age
           <button type="submit">Save</button></form>
         <p class="small muted">A request that could take the app past its limit is refused before anything is sent (it counts the most a request can cost until its answer comes back).</p></div>
       <div class="box"><h3>Tasks</h3>
-        ${d.tasks.length ? `<table class="all"><thead><tr><th>Task</th><th>Effort</th><th>If its level is full</th><th>Agent</th><th class="num">Today</th></tr></thead><tbody>
-          ${d.tasks.map((t) => `<tr><td><b>${h(t.label || t.name)}</b>${t.label ? ` <span class="mono small muted">${h(t.name)}</span>` : ''}${t.description ? `<div class="small muted">${h(t.description)}</div>` : ''}</td>
-            <td>${effortSelect(t)}</td><td>${strictSelect(t)}</td><td>${agentSelect(t)}</td>
+        ${d.tasks.length ? `<table class="all"><thead><tr><th>Task</th><th>Effort</th><th>If its level is full</th><th>Agent</th><th>Ask me first</th><th class="num">Today</th></tr></thead><tbody>
+          ${d.tasks.map((t) => `<tr><td><b>${h(t.label || t.name)}</b>${t.label ? ` <span class="mono small muted">${h(t.name)}</span>` : ''}${t.description ? `<div class="small muted">${h(t.description)}</div>` : ''}
+              ${t.needs.length || t.app_costly ? `<div>${t.needs.map((n) => `<span class="badge">${h(n === 'vision' ? 'sees pictures' : n === 'schema' ? 'set format' : n)}</span>`).join(' ')} ${t.app_costly ? '<span class="badge warn">costly</span>' : ''}</div>` : ''}</td>
+            <td>${effortSelect(t)}</td><td>${strictSelect(t)}</td><td>${agentSelect(t)}</td><td>${askSelect(t)}</td>
             <td class="num">${t.requests ? usd(t.spent) + '<div class="small muted">' + plural(t.requests, 'request', 'requests') + '</div>' : '<span class="muted">—</span>'}</td></tr>`).join('')}
           </tbody></table>
-          <p class="small muted">An app says how much effort each task needs; your choice here wins over the app's. "Step down" lets a lower level answer when no agent at its own level has room; "Refuse" says no instead.</p>`
+          <p class="small muted">An app says how much effort each task needs; your choice here wins over the app's. "Step down" lets a lower level answer when no agent at its own level has room; "Refuse" says no instead. "Ask me first" opens a window for you to approve each request (and pick its effort): by default for tasks the app calls costly and requests that could cost more than your amount in Settings.</p>`
           : '<p class="muted">It hasn\'t said what it will ask for yet.</p>'}</div>
       <div class="box"><h3>The last 30 days</h3>${chart(d.days)}</div>
       <div class="box"><h3>Its latest requests</h3>${d.recent.length ? activityTable(d.recent, false) : '<p class="muted">None yet.</p>'}</div>`;
@@ -220,14 +235,20 @@ $answer = $agent->Request('POST', '/v1/chat', [...]);           // with X-Xe-Age
         show('app', id);
       } catch (err) { toast(err.message, true); }
     });
-    const saveTask = async (taskId) => {
+    const taskRow = (taskId) => {
       const row = { effort: qs(`[data-task-effort="${taskId}"]`, main).value, strict: qs(`[data-task-strict="${taskId}"]`, main).value, agent_id: qs(`[data-task-agent="${taskId}"]`, main).value };
+      return { effort: row.effort || null, strict: row.strict === '' ? null : row.strict === '1', agent_id: row.agent_id || null };
+    };
+    const saveTask = async (taskId) => {
       try {
-        await post(`/api/tasks/${taskId}`, { effort: row.effort || null, strict: row.strict === '' ? null : row.strict === '1', agent_id: row.agent_id || null });
+        await post(`/api/tasks/${taskId}`, taskRow(taskId));
         toast('Saved.');
       } catch (err) { toast(err.message, true); }
     };
     qsa('[data-task-effort], [data-task-strict], [data-task-agent]', main).forEach((s) => s.addEventListener('change', () => saveTask(s.dataset.taskEffort ?? s.dataset.taskStrict ?? s.dataset.taskAgent)));
+    qsa('[data-task-ask]', main).forEach((s) => s.addEventListener('change', async () => {
+      try { await post(`/api/tasks/${s.dataset.taskAsk}`, { ...taskRow(s.dataset.taskAsk), ask: s.value || null }); toast('Saved.'); } catch (err) { toast(err.message, true); }
+    }));
     qs('[data-remove-app]', main).addEventListener('click', async () => {
       if (!confirm(`Remove ${a.name}? Its history goes too. If it asks again, it waits for you like a new app.`)) return;
       try { await post(`/api/apps/${id}/delete`); toast('Removed.'); await refreshOverview(); show('overview'); } catch (err) { toast(err.message, true); }
@@ -245,6 +266,7 @@ function lanes(agents, tools) {
       ${lane.length ? lane.map((a, i) => `<div class="card${a.enabled ? '' : ' off'}">
         <div class="title"><span title="${h(a.name)}">${h(a.name)}</span>${lane.length > 1 ? `<span class="order">${i + 1}${['st', 'nd', 'rd'][i] ?? 'th'}</span>` : ''}</div>
         <div class="small muted">${h(a.model_label)}${a.enabled ? '' : ' · off'}</div>
+        <div class="abilities">${a.abilities.map((x) => `<span class="badge" title="${h(state.meta.abilities[x] ?? x)}">${h(x === 'vision' ? 'sees pictures' : x === 'schema' ? 'set format' : x)}</span>`).join('')}</div>
         ${meter(a.spent, a.held, a.budget_micros)}
         <div class="small muted">${usd(a.spent)} of ${usd(a.budget_micros)}${a.requests ? ' · ' + plural(a.requests, 'request', 'requests') : ''}</div>
         ${a.last_error ? `<div class="err" title="${h(when(a.last_error_at))}">${h(a.last_error)}</div>` : ''}
@@ -353,6 +375,10 @@ document.addEventListener('click', async (e) => {
   try {
     if (d.view) show(d.view);
     else if (d.goto) show(d.goto);
+    else if (d.approval) {
+      if (window.phpxe) await window.phpxe.window.open(`/approve?id=${d.approval}`, { label: `approve-${d.approval}`, width: 500, height: 600 }).catch(() => window.phpxe.window.focus({ label: `approve-${d.approval}` }));
+      else window.open(`/approve?id=${d.approval}`, '_blank', 'width=500,height=600');
+    }
     else if (d.app) show('app', parseInt(d.app, 10));
     else if (d.status) {
       await post(`/api/apps/${d.id}/status`, { status: d.status });

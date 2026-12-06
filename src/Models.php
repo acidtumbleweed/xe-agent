@@ -10,13 +10,28 @@ namespace XeAgent;
 final class Models
 {
     public const CLAUDE = [
-        'claude-opus-5-5' => ['label' => 'Claude Opus 5.5', 'in' => 4.0, 'out' => 20.0, 'read' => 0.20, 'max_out' => 128000],
-        'claude-sonnet-5-5' => ['label' => 'Claude Sonnet 5.5', 'in' => 2.0, 'out' => 10.0, 'read' => 0.10, 'max_out' => 128000],
-        'claude-haiku-5-5' => ['label' => 'Claude Haiku 5.5', 'in' => 0.10, 'out' => 0.50, 'read' => 0.01, 'max_out' => 128000,
+        'claude-opus-5-5' => ['label' => 'Claude Opus 5.5', 'in' => 4.0, 'out' => 20.0, 'read' => 0.20, 'max_out' => 128000, 'abilities' => ['vision', 'schema']],
+        'claude-sonnet-5-5' => ['label' => 'Claude Sonnet 5.5', 'in' => 2.0, 'out' => 10.0, 'read' => 0.10, 'max_out' => 128000, 'abilities' => ['vision', 'schema']],
+        'claude-haiku-5-5' => ['label' => 'Claude Haiku 5.5', 'in' => 0.10, 'out' => 0.50, 'read' => 0.01, 'max_out' => 128000, 'abilities' => ['vision', 'schema'],
             'long' => ['over' => 100000, 'in' => 0.50, 'out' => 2.50, 'read' => 0.05]],
-        'claude-fable-5-2' => ['label' => 'Claude Fable 5.2', 'in' => 8.0, 'out' => 40.0, 'read' => 0.20, 'max_out' => 128000],
+        'claude-fable-5-2' => ['label' => 'Claude Fable 5.2', 'in' => 8.0, 'out' => 40.0, 'read' => 0.20, 'max_out' => 128000, 'abilities' => ['vision', 'schema']],
     ];
     public const DEFAULT = 'claude-opus-5-5';
+
+    /**
+     * What a model can do besides reading and writing text. A task (or a request) that needs one only goes to agents
+     * whose model has it: a request with pictures needs `vision`, one with a `schema` needs `schema`.
+     */
+    public const ABILITIES = ['vision' => 'Sees pictures', 'schema' => 'Answers in a set format (JSON)'];
+
+    /** Tests: abilities per model instead of the table's. */
+    public static array $abilitiesFor = [];
+
+    /** @return list<string> */
+    public static function Abilities(string $model): array
+    {
+        return self::$abilitiesFor[$model] ?? self::CLAUDE[$model]['abilities'] ?? [];
+    }
 
     public static function Known(string $model): bool
     {

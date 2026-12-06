@@ -17,8 +17,13 @@ use Phpxe\Desktop\LocalApi;
  *     $r = $ai->Ask('summarize', $noteText, ['system' => 'Summarize in two sentences.']);
  *     echo $r['text'];
  *
+ * A task may say what it `needs` (abilities: 'vision' to send pictures, 'schema' for a set answer format) and that it's
+ * `costly`: then the person approves each request in xe-agent's own window, choosing its effort, and Ask() waits for
+ * them (up to 5 minutes). Say what the request will do in `summary`: it's what they read there.
+ *
  * Errors come as XeAgentError with the `type` programs act on: pending (the person hasn't allowed the app yet),
- * blocked, app_limit / no_capacity (try tomorrow: resets_at), bad_request, provider_error, unavailable.
+ * blocked, rejected (the person said no to this request), not_confirmed (nobody answered in time), app_limit /
+ * no_capacity (try tomorrow: resets_at), bad_request, provider_error, unavailable.
  */
 final class XeAgent
 {
@@ -55,7 +60,7 @@ final class XeAgent
         return (string)$this->hello['status'];
     }
 
-    /** Now: status, limit_reached, tasks (with the effort each runs at), levels (which have room), resets_at. */
+    /** Now: status, limit_reached, tasks (with the effort each runs at), levels (which have room), abilities, resets_at. */
     public function Check(): array
     {
         return self::Call($this->api, 'GET', '/v1/status', null, $this->key);
@@ -64,7 +69,8 @@ final class XeAgent
     /**
      * Asks for $task. $prompt = the user's message (text), or a whole conversation (a list of {role, content}).
      * $opts: system, schema (a JSON schema: the answer comes back parsed in `data`), max_tokens, effort, strict, agent,
-     * images (a list of file paths or ['media_type' => …, 'data' => base64] sent before the text).
+     * images (a list of file paths or ['media_type' => …, 'data' => base64] sent before the text), confirm (ask the
+     * person first even if the task isn't costly), summary (what the person reads when asked: say what it will do).
      * @return array text, data, stop (end | max_tokens | refusal), effort, stepped_down, agent, usage, cost_usd
      */
     public function Ask(string $task, string|array $prompt, array $opts = []): array
