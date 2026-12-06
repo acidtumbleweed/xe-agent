@@ -108,10 +108,25 @@ $closeApproval = function (array $p) use ($desktop, $tray) {
 $gateway->onApprovalEnded = \Closure::fromCallable($closeApproval);
 
 // Working on the page without spending anything: XEAGENT_FAKE_CLAUDE=1 (outside phpxe-desktop only) answers every call
-// with a short made-up reply and accepts keys that start with sk-ant-.
+// with a short made-up reply and accepts keys that start with sk-ant-. A request with a schema gets the JSON in the
+// file XEAGENT_FAKE_JSON (for trying an app), else the smallest answer that fits the schema.
 if (!$desktop && getenv('XEAGENT_FAKE_CLAUDE') === '1')
     Claude::$transport = function (array $body, string $key): array {
         $text = 'A made-up answer at ' . ($body['output_config']['effort'] ?? '?') . ' effort from ' . $body['model'] . '.';
+        $schema = $body['output_config']['format']['schema'] ?? null;
+        if (is_array($schema))
+        {
+            $file = (string)getenv('XEAGENT_FAKE_JSON');
+            $fill = function (array $s) use (&$fill, $text): mixed {
+                if (isset($s['enum']))
+                    return $s['enum'][0];
+                return match ($s['type'] ?? 'string') {
+                    'object' => (object)array_map($fill, $s['properties'] ?? []),
+                    'array' => [], 'integer', 'number' => 0, 'boolean' => false, 'null' => null, default => $text,
+                };
+            };
+            $text = $file !== '' && is_file($file) ? trim((string)file_get_contents($file)) : json_encode($fill($schema));
+        }
         $e = fn($t, $d) => "event: $t\ndata: " . json_encode(['type' => $t] + $d) . "\n\n";
         return [200, $e('message_start', ['message' => ['usage' => ['input_tokens' => 120]]])
             . $e('content_block_start', ['index' => 0, 'content_block' => ['type' => 'text', 'text' => '']])

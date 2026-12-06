@@ -116,7 +116,11 @@ phpxe-desktop run .                 # as the desktop app
 ```
 
 `XEAGENT_OPEN_API=1` lets `/v1/` through without the local API's secret, and `XEAGENT_FAKE_CLAUDE=1` answers with
-made-up replies and accepts any `sk-ant-…` key. Both work only outside phpxe-desktop.
+made-up replies and accepts any `sk-ant-…` key; a request with a schema gets the JSON in the file named by
+`XEAGENT_FAKE_JSON` (to try an app's handling), else the smallest answer that fits. They work only outside
+phpxe-desktop. An app run in a browser finds this xe-agent through an advert you write yourself: a
+`phpxe-desktop/services/com.acidtumbleweed.xeagent.json` (`id`, `url` http://127.0.0.1:8190, any `secret`, the
+server's `pid`) under the `XDG_RUNTIME_DIR` you give the app.
 
 Releases: push a tag `v<version>` (the same as `phpxe-desktop.json`'s version); GitHub Actions builds and signs the
 file (`.github/workflows/release.yml`, `bin/release.sh`).
