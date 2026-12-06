@@ -43,9 +43,10 @@ async function show() {
     return;
   }
   const first = usable.find((x) => x.vault) ?? usable[0];
+  const label = r.label || usable.find((x) => x.item?.label)?.item.label || r.name;
   root.innerHTML = `
     <h1>${h(r.app_name)} ${saving ? 'wants to save to' : 'wants to load from'} your drive vault</h1>
-    <p class="ask"><b>${h(r.label || r.name)}</b>${r.label && r.label !== r.name ? ` <span class="mono small muted">${h(r.name)}</span>` : ''}${saving ? ` · ${size(r.bytes)}` : ''}</p>
+    <p class="ask"><b>${h(label)}</b>${label !== r.name ? ` <span class="mono small muted">${h(r.name)}</span>` : ''} · ${size(saving ? r.bytes : first.item?.bytes ?? 0)}</p>
     <fieldset class="levels"><legend class="small muted" style="margin-bottom:6px">Drive</legend>
       ${usable.map((x) => `<label class="level"><input type="radio" name="drive" value="${h(x.path)}" ${x === first ? 'checked' : ''}>
         <b>${h(x.name)}</b><span class="grow small muted">${x.vault ? (x.item ? `has it, saved ${h(x.item.saved.replace('T', ' ').replace('Z', ' UTC'))}${x.item.locked ? ' · 🔒 own password' : ''}` : 'vault') : 'no vault yet: one will be made'}</span></label>`).join('')}
