@@ -1,7 +1,7 @@
 {
     "id": "com.acidtumbleweed.xeagent",
     "name": "xe-agent",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "description": "One local gateway for your apps' AI requests: your agents, their daily budgets, and what each app may use.",
     "docroot": "public",
     "entry": "public/index.php",
