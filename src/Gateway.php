@@ -397,6 +397,14 @@ final class Gateway
             if (trim($in['system']) !== '')
                 $body['system'] = $in['system'];
         }
+        // cache: the app sends the same long system prompt again and again (a look-up loop, a chat): a breakpoint at
+        // its end, and automatic caching for the conversation after it. Only on request: a one-off pays 1.25× to write.
+        if (!empty($in['cache']))
+        {
+            if (isset($body['system']))
+                $body['system'] = [['type' => 'text', 'text' => $body['system'], 'cache_control' => ['type' => 'ephemeral']]];
+            $body['cache_control'] = ['type' => 'ephemeral'];
+        }
         if (isset($in['schema']) && (!is_array($in['schema']) || ($in['schema']['type'] ?? null) !== 'object'))
             throw new ApiError('bad_request', '"schema" is a JSON schema whose type is object.', 422);
         if (isset($in['max_tokens']) && (!is_int($in['max_tokens']) || $in['max_tokens'] < 1))

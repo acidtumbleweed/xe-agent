@@ -174,6 +174,21 @@ test('hello: a new app waits, gets a key, and its tasks are kept', function () u
     refused(fn() => $g->Hello(['app' => 'bad id!', 'name' => 'x'], null), 'bad_request');
 });
 
+test('chat: cache puts a breakpoint on the system prompt and caches the conversation; off by default', function () use (&$calls, $ask) {
+    $g = world();
+    $calls = [];
+    agent($g, 'Opus', 'high', 5, 10, 'claude-opus-5-5', 'sk-ant-aaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    $app = app($g, 'com.example.notes', [['name' => 'rewrite', 'effort' => 'high']]);
+    $g->Chat($app, ['task' => 'rewrite', 'system' => 'Long rules.', 'cache' => true] + $ask());
+    $body = $calls[0][1];
+    same([['type' => 'text', 'text' => 'Long rules.', 'cache_control' => ['type' => 'ephemeral']]], $body['system']);
+    same(['type' => 'ephemeral'], $body['cache_control']);
+    $calls = [];
+    $g->Chat($app, ['task' => 'rewrite', 'system' => 'Long rules.'] + $ask());
+    same('Long rules.', $calls[0][1]['system']);
+    ok(!isset($calls[0][1]['cache_control']));
+});
+
 test('chat: the request goes to the agent at its level, with its model and effort', function () use (&$calls, $ask) {
     $g = world();
     $calls = [];

@@ -75,7 +75,9 @@ final class XeAgent
      * Asks for $task. $prompt = the user's message (text), or a whole conversation (a list of {role, content}).
      * $opts: system, schema (a JSON schema: the answer comes back parsed in `data`), max_tokens, effort, strict, agent,
      * images (a list of file paths or ['media_type' => …, 'data' => base64] sent before the text), confirm (ask the
-     * person first even if the task isn't costly), summary (what the person reads when asked: say what it will do).
+     * person first even if the task isn't costly), summary (what the person reads when asked: say what it will do),
+     * cache (true: the same long system prompt comes again soon, as in a look-up loop or a chat: it's cached, and later
+     * calls pay a tenth for it; a one-off pays a quarter more, so leave it off then).
      * @return array text, data, stop (end | max_tokens | refusal), effort, stepped_down, agent, usage, cost_usd
      */
     public function Ask(string $task, string|array $prompt, array $opts = []): array
