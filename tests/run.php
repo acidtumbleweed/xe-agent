@@ -54,6 +54,12 @@ function same(mixed $want, mixed $got, string $what = ''): void
     if ($want !== $got)
         throw new \RuntimeException("$what\n     want " . json_encode($want) . "\n     got  " . json_encode($got));
 }
+function rejected(callable $fn, string $words): void
+{
+    try { $fn(); } catch (Throwable $e) { if (stripos($e->getMessage(), $words) !== false) { return; } throw new RuntimeException("Wrong error: " . $e->getMessage()); }
+    throw new RuntimeException("Expected an error about $words");
+}
+
 function refused(callable $fn, string $type): ApiError
 {
     try
@@ -509,6 +515,62 @@ function drives(): array
     Vault::$mem = 8192 * 1024;
     return ["$root/run/media/me/red", "$root/run/media/me/blue"];
 }
+
+test('profiles and groups: an app in a group uses its profile\'s agents and shares the group\'s limits', function () use ($ask, &$calls) {
+    $g = world();
+    agent($g, 'Everyday', 'medium', 5, 10, 'claude-haiku-5-5');
+    $coding = $g->groups->SaveProfile('Coding');
+    $g->agents->Save(['name' => 'Opus', 'model' => 'claude-opus-5-5', 'effort' => 'high', 'budget_usd' => 5, 'profile_id' => $coding, 'key' => 'sk-ant-' . str_repeat('c', 30)]);
+    $dev = app($g, 'com.example.dev');
+    $notes = app($g, 'com.example.notes');
+    same('Everyday', $g->Chat($notes, $ask() + ['task' => 'write'])['agent'], 'no group: Default');
+    $group = $g->groups->Save(['name' => 'Dev', 'profile_id' => $coding, 'limit_requests' => 3]);
+    $g->groups->Assign($dev['id'], $group);
+    $dev = $g->apps->Get($dev['id']);
+    same('Opus', $g->Chat($dev, $ask() + ['task' => 'code', 'effort' => 'high'])['agent'], 'the group\'s profile');
+    refused(fn() => $g->Chat($dev, $ask() + ['task' => 'code', 'agent' => 'Everyday']), 'bad_request');
+    $g->groups->Assign($notes['id'], $group);
+    $notes = $g->apps->Get($notes['id']);
+    $g->Chat($notes, $ask() + ['task' => 'write', 'effort' => 'high']);
+    $e = refused(fn() => $g->Chat($dev, $ask() + ['task' => 'code', 'effort' => 'high']), 'app_limit');
+    same(true, str_contains($e->getMessage(), 'Dev group'), 'two apps share the group\'s requests');
+    $g->groups->Save(['name' => 'Dev', 'profile_id' => $coding, 'limit_usd' => 0.000001], $group);
+    $e = refused(fn() => $g->Chat($dev, $ask() + ['task' => 'code', 'effort' => 'high']), 'app_limit');
+    same(true, str_contains($e->getMessage(), 'Dev group'), 'and its money');
+    $g->groups->Delete($group);
+    same(null, $g->apps->Get($dev['id'])['group_id'], 'a deleted group\'s apps go back to Default');
+    rejected(fn() => $g->groups->DeleteProfile($coding), 'agents');
+    rejected(fn() => $g->groups->DeleteProfile(1), 'Default');
+});
+
+test('suggested groups: an app suggests one, the person creates it with a key (or dismisses it), once per app', function () {
+    $g = world();
+    $mine = agent($g, 'Mine', 'medium', 5);
+    $suggest = ['name' => 'Media', 'description' => 'For captions', 'limit_usd' => 2,
+        'agents' => [['model' => 'claude-haiku-5-5', 'effort' => 'low', 'budget_usd' => 1], ['model' => 'claude-haiku-5-5', 'effort' => 'high', 'budget_usd' => 2]]];
+    refused(fn() => $g->Hello(['app' => 'com.example.tube', 'name' => 'Tube', 'group' => ['name' => 'X', 'agents' => [['model' => 'gpt', 'effort' => 'low', 'budget_usd' => 1]]]], null), 'bad_request');
+    $hello = $g->Hello(['app' => 'com.example.tube', 'name' => 'Tube', 'group' => $suggest], null);
+    same('waiting', $hello['suggestion']);
+    $app = $g->apps->ByKey($hello['key']);
+    same('Media', $g->groups->Suggestion($app)['name']);
+    rejected(fn() => $g->groups->Accept($app, []), 'key');
+    $id = $g->groups->Accept($app, ['key_from' => $mine['id']]);
+    $group = $g->groups->Get($id);
+    same(['Media', 'Media', 2_000_000], [$group['name'], $group['profile'], $group['limit_micros']]);
+    $made = array_values(array_filter($g->agents->List(), fn($a) => $a['profile_id'] === $group['profile_id']));
+    same(2, count($made));
+    same([$g->agents->Key($mine['id']), $g->agents->Key($mine['id'])], [$g->agents->Key($made[0]['id']), $g->agents->Key($made[1]['id'])], 'they share the key chosen');
+    $app = $g->apps->Get($app['id']);
+    same([$id, 'used'], [$app['group_id'], $app['suggestion_status']]);
+    $again = $g->Hello(['app' => 'com.example.tube', 'name' => 'Tube', 'group' => ['name' => 'More'] + $suggest], $hello['key']);
+    same(['used', 'Media'], [$again['suggestion'], $again['group']], 'one per app');
+    $other = $g->apps->ByKey($g->Hello(['app' => 'com.example.other', 'name' => 'Other', 'group' => $suggest], null)['key']);
+    $g->groups->Dismiss($other['id']);
+    same(null, $g->groups->Suggestion($g->apps->Get($other['id'])), 'dismissed');
+    $next = $g->apps->ByKey($g->Hello(['app' => 'com.example.third', 'name' => 'Third', 'group' => $suggest], null)['key']);
+    $second = $g->groups->Accept($next, ['key' => 'sk-ant-' . str_repeat('n', 30)]);
+    same('Media 2', $g->groups->Get($second)['name'], 'names never clash');
+});
 
 test('vault: one password opens it, items are sealed per app and name, changing the password keeps them', function () {
     [$red] = drives();

@@ -69,15 +69,22 @@ final class Agents
         $key = trim((string)($in['key'] ?? ''));
         if ($key !== '' && !preg_match('/^[A-Za-z0-9_\-]{20,300}$/', $key))
             throw new \InvalidArgumentException('That doesn\'t look like an API key.');
+        // A new agent may take the key another agent already has (`key_from`: its id), so a key is pasted once.
+        $from = isset($in['key_from']) && $in['key_from'] !== '' && $in['key_from'] !== null ? (int)$in['key_from'] : null;
+        if ($key === '' && $from !== null)
+            $key = $this->Key($from) ?? throw new \InvalidArgumentException('That agent has no key to share.');
         if ($key === '' && ($old === null || $this->Key((int)$old['id']) === null))
             throw new \InvalidArgumentException('Paste its API key (from console.anthropic.com → API keys).');
         $hint = $key !== '' ? substr($key, -4) : (string)$old['key_hint'];
+        $profile = (int)($in['profile_id'] ?? $old['profile_id'] ?? 1);
+        if ($this->db->Value('SELECT id FROM profiles WHERE id = ?', [$profile]) === null)
+            throw new \InvalidArgumentException('Pick a profile.');
         if ($old === null)
-            $id = $this->db->Exec('INSERT INTO agents (name, provider, model, effort, budget_micros, priority, enabled, key_hint, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [$name, 'claude', $model, $effort, $budget, $priority, $enabled ? 1 : 0, $hint, Clock::Stamp()]);
+            $id = $this->db->Exec('INSERT INTO agents (name, provider, model, effort, budget_micros, priority, enabled, key_hint, profile_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [$name, 'claude', $model, $effort, $budget, $priority, $enabled ? 1 : 0, $hint, $profile, Clock::Stamp()]);
         else
-            $this->db->Exec('UPDATE agents SET name = ?, model = ?, effort = ?, budget_micros = ?, priority = ?, enabled = ?, key_hint = ? WHERE id = ?',
-                [$name, $model, $effort, $budget, $priority, $enabled ? 1 : 0, $hint, $id]);
+            $this->db->Exec('UPDATE agents SET name = ?, model = ?, effort = ?, budget_micros = ?, priority = ?, enabled = ?, key_hint = ?, profile_id = ? WHERE id = ?',
+                [$name, $model, $effort, $budget, $priority, $enabled ? 1 : 0, $hint, $profile, $id]);
         if ($key !== '')
         {
             $this->SetKey($id, $key);
@@ -97,7 +104,7 @@ final class Agents
         $agent = $this->Get($id);
         if ($agent === null)
             return;
-        $lane = array_values(array_filter($this->List(), fn($a) => $a['effort'] === $agent['effort']));
+        $lane = array_values(array_filter($this->List(), fn($a) => $a['effort'] === $agent['effort'] && $a['profile_id'] === $agent['profile_id']));
         $at = array_search($id, array_column($lane, 'id'), true);
         $to = max(0, min(count($lane) - 1, $at + $by));
         $item = array_splice($lane, $at, 1);
@@ -144,6 +151,7 @@ final class Agents
         $row['priority'] = (int)$row['priority'];
         $row['budget_micros'] = (int)$row['budget_micros'];
         $row['enabled'] = (bool)$row['enabled'];
+        $row['profile_id'] = (int)$row['profile_id'];
         $row['model_label'] = Models::CLAUDE[$row['model']]['label'] ?? $row['model'];
         $row['abilities'] = Models::Abilities($row['model']);
         $row['has_key'] = $this->Key($row['id']) !== null;

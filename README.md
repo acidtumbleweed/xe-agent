@@ -115,7 +115,7 @@ $tags = $ai->Ask('tags', 'Tag this photo.', [
 
 | | |
 |---|---|
-| `POST /v1/hello` | `{app, name, description?, tasks: [{name, label?, description?, effort?, strict?, needs?, costly?}]}` (`needs`: a list of abilities, `vision` / `schema`; `costly`: always ask the person first) → `{app, status, tasks, key?}`. Say it at every start (it keeps your tasks current). `key` comes only when one is issued: keep it. Without your key (lost, or someone else using your id) a new key is issued and the app waits for the person again. |
+| `POST /v1/hello` | `{app, name, description?, tasks: [{name, label?, description?, effort?, strict?, needs?, costly?}], group?: {name, description?, limit_usd?, agents: [{model, effort, budget_usd}] (1–6)}}` (`needs`: a list of abilities, `vision` / `schema`; `costly`: always ask the person first; `group`: a group the app suggests, once per app: the person accepts it with a key of theirs, or not) → `{app, status, tasks, key?, group, suggestion}` (`group` = the name of its group or null; `suggestion` = '' / waiting / used / dismissed). Say it at every start (it keeps your tasks current). `key` comes only when one is issued: keep it. Without your key (lost, or someone else using your id) a new key is issued and the app waits for the person again. |
 | `GET /v1/status` | `{status, limit_reached, requests_today, tasks: [{name, effort, strict, changed}], levels: {low: bool, …}, abilities: {vision: bool, schema: bool}, resets_at}`: which effort levels have room right now and which abilities some agent offers. |
 | `POST /v1/chat` | `{task, messages: [{role, content}], system?, schema?, max_tokens?, effort?, strict?, agent?, summary?, confirm?, cache?}` → `{id, text, data?, stop, effort, asked_effort, stepped_down, agent, usage: {input_tokens, output_tokens}, cost_usd}`. `content` is text or a list of `{type: "text", text}` / `{type: "image", media_type, data}` (base64 JPEG, PNG, GIF, WebP). The last message is the user's. With `schema` (a JSON schema of an object) the answer is that JSON, parsed in `data`. `stop`: `end`, `max_tokens` (cut short) or `refusal` (the model declined; `text` is empty). `summary` = one line for the person when they're asked first (what you're about to do); `confirm: true` = ask them whatever it costs. `cache: true` = the same long `system` comes again soon (a look-up loop, a chat): it's cached with a breakpoint at its end, and so is the conversation, so later calls pay a tenth for what they repeat (a one-off pays a quarter more for the write, so leave it off then). `effort` in the answer is the level they approved. |
 | `GET /v1/vault/drives` | `{drives: [{path, name, writable, vault}]}`: the removable drives plugged in. |
@@ -126,6 +126,14 @@ $tags = $ai->Ask('tags', 'Tag this photo.', [
 Errors are `{error: {type, message, resets_at?}}` with a status: `unknown_app` 401, `pending` / `blocked` / `rejected` (the person said no) 403,
 `not_confirmed` 408 (nobody answered in time), the vault's `not_found` / `no_drive` 404, `drive_error` 500, `too_large` 413,
 `bad_request` 422, `app_limit` 429, `no_capacity` 503, `provider_error` 502.
+
+## Profiles and groups
+
+A **profile** is a set of agents (Default always exists): say cheap Haiku agents at low to high effort for everyday
+apps, and Opus for coding. A **group** puts apps together: they use its profile's agents only and share its daily
+limits (spending and requests), on top of each app's own. An app in no group uses the Default profile. An app may
+**suggest a group** in its hello (one per app): the person sees it on the app's page and makes it (a profile with
+those agents, a group, the app in it), choosing the key its agents use: a new one, or one an agent already has.
 
 ## Working on it
 

@@ -66,7 +66,7 @@ const statusBadge = (s) => ({ pending: '<span class="badge warn">waiting</span>'
 const reqStatus = (r) => ({ ok: r.stop === 'refusal' ? '<span class="badge warn">declined</span>' : r.stop === 'max_tokens' ? '<span class="badge warn">cut short</span>' : '<span class="badge good">done</span>',
   running: '<span class="badge accent">running</span>', error: '<span class="badge bad">failed</span>', refused: '<span class="badge">refused</span>' }[r.status] ?? h(r.status));
 
-const state = { view: 'overview', app: null, overview: null, meta: null };
+const state = { view: 'overview', app: null, overview: null, meta: null, profile: 1 };
 
 // region the side
 
@@ -77,9 +77,14 @@ function drawSide() {
   if (!o.apps.length) {
     list.innerHTML = '<li class="muted small" style="padding: 4px 8px">No apps yet. They appear here when they first ask for something.</li>';
   } else {
-    list.innerHTML = o.apps.map((a) => `<li><button type="button" data-app="${a.id}" class="${state.app === a.id ? 'active' : ''}">
+    const item = (a) => `<li><button type="button" data-app="${a.id}" class="${state.app === a.id ? 'active' : ''}">
       <span class="row"><span class="name">${h(a.name)}</span>${a.status === 'allowed' ? '' : statusBadge(a.status)}</span>
-      <span class="small muted">${a.requests ? `${usd(a.spent)} · ${plural(a.requests, 'request', 'requests')} today` : 'nothing today'}</span></button></li>`).join('');
+      <span class="small muted">${a.requests ? `${usd(a.spent)} · ${plural(a.requests, 'request', 'requests')} today` : 'nothing today'}</span></button></li>`;
+    const loose = o.apps.filter((a) => !a.group_id);
+    list.innerHTML = o.groups.map((g) => {
+      const mine = o.apps.filter((a) => a.group_id === g.id);
+      return mine.length ? `<li class="side-group small muted">${h(g.name)}</li>${mine.map(item).join('')}` : '';
+    }).join('') + (loose.length && o.groups.some((g) => o.apps.some((a) => a.group_id === g.id)) ? '<li class="side-group small muted">No group</li>' : '') + loose.map(item).join('');
   }
   qs('[data-reset]').textContent = `Budgets start again in ${untilReset(o.resets_at)} (midnight here).`;
 }
@@ -124,12 +129,47 @@ const views = {
 
   async agents(main) {
     const o = state.overview;
+    if (!o.profiles.some((p) => p.id === state.profile)) state.profile = 1;
+    const profile = o.profiles.find((p) => p.id === state.profile);
+    const mine = o.agents.filter((a) => a.profile_id === state.profile);
     main.innerHTML = `
       <div class="head"><div class="head-text"><h2>Agents</h2>
         <p class="lead">An agent is a model with an API key, an effort level and a daily budget. Each request asks for an effort level: it goes to the first agent in that lane with room in its budget, then the next one. When none has room, it steps a level down (unless the task must run at its level). Give tasks that don't need much thought cheaper lanes; keep the expensive ones for work that does.</p></div>
         <div class="actions"><button class="primary" data-new-agent>＋ Add an agent</button></div></div>
-      ${lanes(o.agents, true)}
-      ${o.agents.length ? '' : '<div class="box" style="margin-top: 18px"><h3>Start here</h3><p>Add an agent with your Anthropic API key. A good start: <b>Opus 5.5 at medium effort</b> for most tasks, and a second one at <b>low</b> effort with a smaller budget for quick jobs.</p></div>'}`;
+      <div class="box profiles"><h3>Profiles</h3>
+        <p class="small muted">A profile is a set of agents, for example cheap Haiku agents for everyday apps and Opus for coding. Apps use the Default profile unless their group says another.</p>
+        <div class="actions">${o.profiles.map((p) => `<button type="button" data-profile="${p.id}" class="${p.id === state.profile ? 'primary' : ''}">${h(p.name)} <span class="small">${p.agents}</span></button>`).join('')}
+          <button type="button" data-new-profile>＋ Profile</button></div>
+        ${profile.id !== 1 ? `<p class="small"><button type="button" class="link" data-rename-profile="${profile.id}">Rename</button> · <button type="button" class="link danger" data-delete-profile="${profile.id}">Delete</button>${profile.groups ? ` · used by ${plural(profile.groups, 'group', 'groups')}` : ''}</p>` : ''}</div>
+      ${lanes(mine, true)}
+      ${mine.length || state.profile !== 1 ? '' : '<div class="box" style="margin-top: 18px"><h3>Start here</h3><p>Add an agent with your Anthropic API key. A good start: <b>Opus 5.5 at medium effort</b> for most tasks, and a second one at <b>low</b> effort with a smaller budget for quick jobs.</p></div>'}`;
+  },
+
+  async groups(main) {
+    const o = state.overview;
+    const profileSelect = (sel) => `<select name="profile_id">${o.profiles.map((p) => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${h(p.name)}</option>`).join('')}</select>`;
+    const form = (g) => `<form class="inline" data-group-form="${g?.id ?? ''}">
+      <label class="field">Name <input name="name" maxlength="40" required value="${h(g?.name ?? '')}"></label>
+      <label class="field">Profile ${profileSelect(g?.profile_id ?? 1)}</label>
+      <label class="field">Daily spending, all its apps (US $, 0 = none) <input name="limit_usd" inputmode="decimal" value="${g ? g.limit_micros / 1e6 : 0}"></label>
+      <label class="field">Requests (0 = none) <input name="limit_requests" inputmode="numeric" value="${g?.limit_requests ?? 0}"></label>
+      <button type="submit" class="${g ? '' : 'primary'}">${g ? 'Save' : 'Add the group'}</button>
+      ${g ? `<button type="button" class="danger" data-delete-group="${g.id}">Delete</button>` : ''}</form>`;
+    main.innerHTML = `
+      <div class="head"><div class="head-text"><h2>Groups</h2>
+        <p class="lead">A group puts apps together: they use its profile's agents and share its daily limits, on top of each app's own. Pick an app's group on its page.</p></div></div>
+      ${o.groups.map((g) => `<div class="box"><h3>${h(g.name)}${g.from_app ? ` <span class="small muted">suggested by <span class="mono">${h(g.from_app)}</span></span>` : ''}</h3>
+        <p class="small muted">${plural(o.apps.filter((a) => a.group_id === g.id).length, 'app', 'apps')} · today ${usd(g.today.spent)}${g.limit_micros ? ' of ' + usd(g.limit_micros) : ''}, ${plural(g.today.requests, 'request', 'requests')}</p>
+        ${form(g)}</div>`).join('')}
+      <div class="box"><h3>New group</h3>${form(null)}</div>`;
+    qsa('[data-group-form]', main).forEach((f) => f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await post('/api/groups/save', { id: f.dataset.groupForm || null, name: f.name.value, profile_id: parseInt(f.profile_id.value, 10), limit_usd: f.limit_usd.value, limit_requests: parseInt(f.limit_requests.value || '0', 10) });
+        toast('Saved.');
+        show('groups');
+      } catch (err) { toast(err.message, true); }
+    }));
   },
 
   async activity(main) {
@@ -247,11 +287,22 @@ $answer = $agent->Request('POST', '/v1/chat', [...]);           // with X-Xe-Age
         <div class="actions">${a.status !== 'allowed' ? `<button class="primary" data-status="allowed" data-id="${a.id}">Allow</button>` : ''}
           ${a.status !== 'blocked' ? `<button data-status="blocked" data-id="${a.id}">Block</button>` : ''}
           <button class="danger" data-remove-app="${a.id}">Remove</button></div></div>
+      ${d.suggestion ? `<div class="box waiting" data-suggestion><h3>${h(a.name)} suggests a group</h3>
+        <p><b>${h(d.suggestion.name)}</b>${d.suggestion.description ? ': ' + h(d.suggestion.description) : ''}${d.suggestion.limit_usd ? ` · ${usd(d.suggestion.limit_usd * 1e6)} a day` : ''}</p>
+        <ul class="small">${d.suggestion.agents.map((x) => `<li>${h(state.meta.models[x.model]?.label ?? x.model)}, ${h(label(x.effort))} effort, ${usd(x.budget_usd * 1e6)} a day</li>`).join('')}</ul>
+        <p class="small muted">Accepting it makes a profile with these agents and a group for this app. Each app can suggest one. The agents need an API key:</p>
+        <form class="inline" data-accept>
+          <label class="field">Use the key of <select name="key_from"><option value="">a new key…</option>${d.agents.map((g) => `<option value="${g.id}">${h(g.name)}</option>`).join('')}</select></label>
+          <label class="field" data-new-key>Anthropic API key <input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…"></label>
+          <button type="submit" class="primary">Make the group</button><button type="button" data-dismiss>No thanks</button></form></div>` : ''}
       ${a.status === 'pending' ? '<div class="box waiting"><p style="margin: 0">This app is waiting for you. Until you allow it, it can say hello but its requests are refused.</p></div>' : ''}
       <div class="stats">
         <div class="stat"><b>${usd(a.spent)}</b><span>spent today${a.limit_micros ? ' of ' + usd(a.limit_micros) : ''}</span>${meter(a.spent, a.held, a.limit_micros)}</div>
         <div class="stat"><b>${a.requests}</b><span>requests today${a.limit_requests ? ' of ' + a.limit_requests : ''}</span></div>
       </div>
+      <div class="box"><h3>Group</h3>
+        <form class="inline"><label class="field">Group <select data-app-group><option value="">None (Default profile)</option>${d.groups.map((g) => `<option value="${g.id}" ${a.group_id === g.id ? 'selected' : ''}>${h(g.name)} · ${h(g.profile)}</option>`).join('')}</select></label></form>
+        <p class="small muted">Its group decides which profile's agents answer it and adds the group's shared limits. <button type="button" class="link" data-goto="groups">Manage groups</button></p></div>
       <div class="box"><h3>Daily limits</h3>
         <form class="inline" data-limits>
           <label class="field">Spending (US $, 0 = none) <input name="limit_usd" inputmode="decimal" value="${a.limit_micros / 1e6}"></label>
@@ -292,6 +343,27 @@ $answer = $agent->Request('POST', '/v1/chat', [...]);           // with X-Xe-Age
     qsa('[data-task-ask]', main).forEach((s) => s.addEventListener('change', async () => {
       try { await post(`/api/tasks/${s.dataset.taskAsk}`, { ...taskRow(s.dataset.taskAsk), ask: s.value || null }); toast('Saved.'); } catch (err) { toast(err.message, true); }
     }));
+    qs('[data-app-group]', main).addEventListener('change', async (e) => {
+      try { await post(`/api/apps/${id}/group`, { group_id: e.target.value || null }); toast('Saved.'); await refreshOverview(); } catch (err) { toast(err.message, true); }
+    });
+    const accept = qs('[data-accept]', main);
+    if (accept) {
+      const keyBox = qs('[data-new-key]', accept);
+      accept.key_from.addEventListener('change', () => { keyBox.hidden = accept.key_from.value !== ''; });
+      accept.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = qs('button[type=submit]', accept);
+        btn.disabled = true;
+        try {
+          await post(`/api/apps/${id}/suggestion/accept`, accept.key_from.value ? { key_from: parseInt(accept.key_from.value, 10) } : { key: accept.key.value });
+          toast('The group is made.');
+          show('app', id);
+        } catch (err) { toast(err.message, true); btn.disabled = false; }
+      });
+      qs('[data-dismiss]', accept).addEventListener('click', async () => {
+        try { await post(`/api/apps/${id}/suggestion/dismiss`); show('app', id); } catch (err) { toast(err.message, true); }
+      });
+    }
     qs('[data-remove-app]', main).addEventListener('click', async () => {
       if (!confirm(`Remove ${a.name}? Its history goes too. If it asks again, it waits for you like a new app.`)) return;
       try { await post(`/api/apps/${id}/delete`); toast('Removed.'); await refreshOverview(); show('overview'); } catch (err) { toast(err.message, true); }
@@ -369,6 +441,8 @@ function agentDialog(agent = null) {
   form.effort.value = agent?.effort ?? 'medium';
   form.budget_usd.value = agent ? (agent.budget_micros / 1e6).toFixed(2) : '';
   form.enabled.checked = agent?.enabled ?? true;
+  qs('[data-profiles]', form).innerHTML = state.overview.profiles.map((p) => `<option value="${p.id}">${h(p.name)}</option>`).join('');
+  form.profile_id.value = String(agent?.profile_id ?? state.profile);
   form.key.placeholder = agent?.has_key ? `Saved (…${agent.key_hint}): leave empty to keep it` : 'sk-ant-…';
   form.key.required = !agent?.has_key;
   qs('[data-agent-error]').textContent = '';
@@ -395,7 +469,7 @@ function wireDialog() {
     try {
       await post('/api/agents/save', {
         id: form.dataset.id || null, name: form.name.value, model: form.model.value, effort: form.effort.value,
-        budget_usd: form.budget_usd.value, enabled: form.enabled.checked, key: form.key.value,
+        budget_usd: form.budget_usd.value, enabled: form.enabled.checked, key: form.key.value, profile_id: parseInt(form.profile_id.value, 10),
       });
       dlg.hidden = true;
       toast('Saved.');
@@ -427,6 +501,25 @@ document.addEventListener('click', async (e) => {
       else window.open(`/approve?id=${d.approval}`, '_blank', 'width=500,height=600');
     }
     else if (d.app) show('app', parseInt(d.app, 10));
+    else if (d.profile) { state.profile = parseInt(d.profile, 10); show('agents'); }
+    else if (d.newProfile !== undefined || d.renameProfile) {
+      const old = state.overview.profiles.find((p) => p.id === parseInt(d.renameProfile, 10));
+      const name = prompt(old ? 'A new name for it:' : 'A name for the profile (e.g. Coding):', old?.name ?? '');
+      if (!name) return;
+      const r = await post('/api/profiles/save', { id: old?.id ?? null, name });
+      state.profile = r.id;
+      show('agents');
+    } else if (d.deleteProfile) {
+      if (!confirm('Delete this profile? Only an empty one, used by no group, can go.')) return;
+      await post(`/api/profiles/${d.deleteProfile}/delete`);
+      state.profile = 1;
+      show('agents');
+    } else if (d.deleteGroup) {
+      if (!confirm('Delete this group? Its apps go back to the Default profile and their own limits.')) return;
+      await post(`/api/groups/${d.deleteGroup}/delete`);
+      toast('Deleted.');
+      show('groups');
+    }
     else if (d.status) {
       await post(`/api/apps/${d.id}/status`, { status: d.status });
       toast(d.status === 'allowed' ? 'Allowed.' : 'Blocked.');

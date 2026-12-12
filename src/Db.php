@@ -9,7 +9,7 @@ namespace XeAgent;
  */
 final class Db
 {
-    public const VERSION = 3;
+    public const VERSION = 4;
     private \SQLite3 $db;
 
     public function __construct(string $file)
@@ -152,6 +152,32 @@ final class Db
                     decided_at TEXT
                 );
                 CREATE INDEX IF NOT EXISTS vault_requests_status ON vault_requests (status);
+                SQL);
+        }
+        if ($have < 4)
+        {
+            // Profiles (sets of agents; every agent so far is in Default), groups of apps (a profile + limits shared
+            // by its apps), and the group an app suggests for itself.
+            $this->db->exec(<<<SQL
+                CREATE TABLE IF NOT EXISTS profiles (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    created_at TEXT NOT NULL
+                );
+                INSERT OR IGNORE INTO profiles (id, name, created_at) VALUES (1, 'Default', datetime('now'));
+                ALTER TABLE agents ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1 REFERENCES profiles(id);
+                CREATE TABLE IF NOT EXISTS groups (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    profile_id INTEGER NOT NULL REFERENCES profiles(id),
+                    limit_micros INTEGER NOT NULL DEFAULT 0,
+                    limit_requests INTEGER NOT NULL DEFAULT 0,
+                    from_app TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                ALTER TABLE apps ADD COLUMN group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL;
+                ALTER TABLE apps ADD COLUMN suggestion TEXT;
+                ALTER TABLE apps ADD COLUMN suggestion_status TEXT NOT NULL DEFAULT '';
                 SQL);
         }
         $this->db->exec('PRAGMA user_version = ' . self::VERSION);

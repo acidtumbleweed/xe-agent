@@ -199,6 +199,7 @@ final class Apps
         unset($row['key_hash']);
         foreach (['id', 'limit_micros', 'limit_requests'] as $k)
             $row[$k] = (int)$row[$k];
+        $row['group_id'] = $row['group_id'] === null ? null : (int)$row['group_id'];
         return $row;
     }
 

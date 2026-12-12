@@ -42,20 +42,33 @@ final class Gateway
     public ?\Closure $whileWaiting = null;
     public int $approvalWait = Approvals::WAIT;
     public readonly Approvals $approvals;
+    public readonly Groups $groups;
 
     public function __construct(public readonly Db $db, public readonly Apps $apps, public readonly Agents $agents, public readonly Usage $usage)
     {
         $this->approvals = new Approvals($db);
+        $this->groups = new Groups($db, $agents);
+    }
+
+    /** The agents an app's requests may use: its group's profile (Default for an app in no group). */
+    public function AgentsFor(array $app): array
+    {
+        $profile = $this->groups->ProfileOf($app);
+        return array_values(array_filter($this->agents->List(), fn($a) => $a['profile_id'] === $profile));
     }
 
     /** POST /v1/hello */
     public function Hello(array $in, ?string $key): array
     {
         $r = $this->apps->Hello($in, $key);
+        $this->groups->Suggest($r['app']['id'], $in['group'] ?? null);
+        $r['app'] = $this->apps->Get($r['app']['id']);
         $out = ['app' => $r['app']['slug'], 'status' => $r['app']['status'], 'tasks' => $this->TaskList($r['app']['id'])];
         if ($r['key'] !== null)
             $out['key'] = $r['key'];
         $out['message'] = self::StatusMessage($r['app']['status']);
+        $out['group'] = $this->groups->Get($r['app']['group_id'])['name'] ?? null;
+        $out['suggestion'] = $r['app']['suggestion_status'] ?: null;
         return $out + ['new' => $r['new']];
     }
 
@@ -69,7 +82,7 @@ final class Gateway
         foreach (Effort::LEVELS as $level)
             $levels[$level] = false;
         $abilities = [];
-        foreach ($this->agents->List() as $a)
+        foreach ($this->AgentsFor($app) as $a)
             if ($a['enabled'] && $a['has_key'])
             {
                 $abilities = array_merge($abilities, $a['abilities']);
@@ -116,9 +129,12 @@ final class Gateway
         $today = $this->usage->Today('app_id', $app['id']);
         if ($app['limit_requests'] > 0 && $today['requests'] >= $app['limit_requests'])
             $refuse('app_limit', "{$app['name']} has made its {$app['limit_requests']} requests for today.", 429, ['resets_at' => gmdate('c', Clock::Midnight())]);
+        $group = $this->groups->Get($app['group_id']);
+        if ($group !== null && $group['limit_requests'] > 0 && $this->usage->Today('group_id', $group['id'])['requests'] >= $group['limit_requests'])
+            $refuse('app_limit', "The {$group['name']} group has made its {$group['limit_requests']} requests for today.", 429, ['resets_at' => gmdate('c', Clock::Midnight())]);
 
         $able = fn(array $list) => array_values(array_filter($list, fn($a) => !array_diff($needs, $a['abilities'])));
-        $all = $this->Candidates($task, $in['agent'] ?? null, $effort, $strict);
+        $all = $this->Candidates($app, $task, $in['agent'] ?? null, $effort, $strict);
         $candidates = $able($all);
         if ($candidates === [])
             $refuse('no_capacity', $all !== [] ? 'None of your agents that could take it ' . self::NeedsText($needs) . '.'
@@ -144,7 +160,7 @@ final class Gateway
                 $this->apps->SetAsk($task['id'], 'never');
             // The person's level: that one first, then (unless the task is strict) below it if it fails there.
             $effort = (string)$p['effort'];
-            $candidates = $able($this->Candidates($task, $in['agent'] ?? null, $effort, $strict));
+            $candidates = $able($this->Candidates($app, $task, $in['agent'] ?? null, $effort, $strict));
         }
 
         $why = [];
@@ -206,7 +222,8 @@ final class Gateway
             return $out;
         }
         if ($appLimited)
-            $refuse('app_limit', "{$app['name']} has reached its daily spending limit.", 429, ['resets_at' => gmdate('c', Clock::Midnight())]);
+            $refuse('app_limit', $group !== null && in_array("the {$group['name']} group's daily limit", $why, true)
+                ? "The {$group['name']} group has reached its daily spending limit." : "{$app['name']} has reached its daily spending limit.", 429, ['resets_at' => gmdate('c', Clock::Midnight())]);
         $refuse('no_capacity', 'No agent can take this now: ' . implode('; ', array_slice($why, 0, 6)) . '.', 503, ['resets_at' => gmdate('c', Clock::Midnight())]);
     }
 
@@ -229,7 +246,7 @@ final class Gateway
     public function Options(array $app, array $task, array $in, array $needs, int $prompt, string $effort, bool $strict): array
     {
         $pin = $task['agent_id'] !== null ? $this->agents->Get($task['agent_id']) : null;
-        $all = $pin !== null ? [$pin] : $this->agents->List();
+        $all = $pin !== null ? [$pin] : $this->AgentsFor($app);
         $appToday = $app['limit_micros'] > 0 ? $this->usage->Today('app_id', $app['id']) : null;
         $options = [];
         foreach (Effort::LEVELS as $level)
@@ -306,20 +323,23 @@ final class Gateway
     }
 
     /** The agents to try, in order. @return list<array> */
-    public function Candidates(array $task, mixed $agentName, string $effort, bool $strict): array
+    public function Candidates(array $app, array $task, mixed $agentName, string $effort, bool $strict): array
     {
         $pin = null;
         if ($task['agent_id'] !== null)
             $pin = $this->agents->Get($task['agent_id']);
         elseif (is_string($agentName) && $agentName !== '')
         {
+            // An app may name an agent, but only one of its own profile's.
             $pin = $this->agents->ByName($agentName);
+            if ($pin !== null && $pin['profile_id'] !== $this->groups->ProfileOf($app))
+                $pin = null;
             if ($pin === null)
                 throw new ApiError('bad_request', "There's no agent called $agentName.", 422);
         }
         if ($pin !== null)
             return $pin['enabled'] && $pin['has_key'] ? [$pin] : [];
-        $all = $this->agents->List();
+        $all = $this->AgentsFor($app);
         $out = [];
         foreach (Effort::Ladder($effort, $strict) as $level)
             foreach ($all as $a)
@@ -350,6 +370,17 @@ final class Gateway
                 {
                     $appLimited = true;
                     $why[] = "{$app['name']}'s daily limit";
+                    return null;
+                }
+            }
+            $group = $this->groups->Get($app['group_id']);
+            if ($group !== null && $group['limit_micros'] > 0)
+            {
+                $g = $this->usage->Today('group_id', $group['id']);
+                if ($g['spent'] + $g['held'] + $worst > $group['limit_micros'])
+                {
+                    $appLimited = true;
+                    $why[] = "the {$group['name']} group's daily limit";
                     return null;
                 }
             }

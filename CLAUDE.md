@@ -32,6 +32,11 @@ extension (`Db`; the bundled static PHP has no pdo_sqlite). No Composer packages
   Never store a password, the vault key or a save's contents on xe-agent's disk; an app only ever sees its own folder
   (`apps.slug`, lower-cased). Drives = mounts under /run/media, /media (`Vault::$mounts`/`$root` in tests). Keep the
   vault tests green; the client's Vault* methods and the README table in step.
+- **Profiles and groups** = `Groups` (tables `profiles` (1 = Default, never deleted), `groups`, `agents.profile_id`,
+  `apps.group_id`/`suggestion`/`suggestion_status`): `Gateway::AgentsFor($app)` = the group's profile's agents (else
+  Default); a pinned agent outside it is refused; `Reserve()` also checks the group's money limit and `Chat` its
+  requests (`Usage::Today('group_id')`). A hello's `group` = a suggestion (`Suggest`, one per app); `Accept` makes
+  profile + agents + group in one `Write`, the key given or `key_from` (copied from an agent; never sent to the app).
 - **Money** is integer micro-dollars everywhere (`Models::Cost`, rounded up); prices in `Models::CLAUDE` from Anthropic's
   pricing (input excludes cache tokens; cache writes 1.25×; Haiku's long-prompt card over 100K). A new model = an entry
   there (+ its prices), nothing else. Days = the computer's time zone (`Clock`), budgets reset at local midnight.

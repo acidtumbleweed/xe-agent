@@ -5,6 +5,7 @@
         <nav class="nav">
             <button type="button" data-view="overview">Overview</button>
             <button type="button" data-view="agents">Agents</button>
+            <button type="button" data-view="groups">Groups</button>
             <button type="button" data-view="activity">Activity</button>
             <button type="button" data-view="vault">Drive vault</button>
             <button type="button" data-view="settings">Settings</button>
@@ -32,6 +33,7 @@
                     <label class="field">Daily budget (US $) <input name="budget_usd" inputmode="decimal" required placeholder="5.00"></label>
                     <label class="field check"><input type="checkbox" name="enabled" checked> Working</label>
                 </div>
+                <label class="field">Profile <select name="profile_id" data-profiles></select></label>
                 <label class="field">Anthropic API key <input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" data-key></label>
                 <p class="small muted" data-key-note>From console.anthropic.com → API keys. It stays on this computer, in a file only you can read, and is only ever sent to Anthropic.</p>
                 <p class="small muted" data-price></p>

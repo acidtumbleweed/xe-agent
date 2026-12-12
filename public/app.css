@@ -200,3 +200,6 @@ tr.refused td, tr.error td { color: var(--muted); }
 .vault-drive .tools { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .vault-drive form { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-top: 10px; }
 .vault-drive form .field { flex: 1 1 180px; }
+
+/* An app's group in the side list. */
+.side-group { padding: 8px 8px 2px; text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }

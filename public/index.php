@@ -21,6 +21,8 @@
  *   GET  /api/overview, /api/apps/{id}, /api/agents, /api/activity?before=&app=&agent=, /api/approvals[/{id}]
  *   POST /api/apps/{id}/status|limits|delete, /api/tasks/{id}, /api/agents/save, /api/agents/{id}/move|enable|delete|check,
  *        /api/approvals/{id} {approve, effort, dont_ask},
+ *        /api/profiles/save, /api/profiles/{id}/delete, /api/groups/save, /api/groups/{id}/delete,
+ *        /api/apps/{id}/group {group_id}, /api/apps/{id}/suggestion/accept {key | key_from}, /api/apps/{id}/suggestion/dismiss,
  *        /api/settings,
  *        /api/vault/requests/{id} {approve, drive, password, create?, item_password?, protect?},
  *        /api/vault/create {drive, password}, /api/vault/password {drive, old, new}, /api/vault/delete {drive, app, name, password, item_password?}
@@ -260,6 +262,8 @@ if ($method === 'GET')
                 'recent' => $usage->Recent(8),
                 'approvals' => $gateway->approvals->Waiting(),
                 'resets_at' => Clock::Midnight(),
+                'profiles' => $gateway->groups->Profiles(),
+                'groups' => array_map(fn($g) => $g + ['today' => $usage->Today('group_id', $g['id'])], $gateway->groups->List()),
                 'meta' => [
                     'levels' => Effort::LEVELS, 'labels' => Effort::LABELS,
                     'models' => array_map(fn($m) => ['label' => $m['label'], 'in' => $m['in'], 'out' => $m['out']], Models::CLAUDE),
@@ -274,7 +278,10 @@ if ($method === 'GET')
                 'tasks' => array_map(fn($t) => $t + ($perTask[$t['name']] ?? ['spent' => 0, 'requests' => 0]), $apps->Tasks($id)),
                 'days' => $usage->Days(30, 'app_id', $id),
                 'recent' => $usage->Recent(30, 'app_id', $id),
-                'agents' => array_map(fn($a) => ['id' => $a['id'], 'name' => $a['name'], 'effort' => $a['effort'], 'enabled' => $a['enabled']], $agents->List()),
+                'agents' => array_map(fn($a) => ['id' => $a['id'], 'name' => $a['name'], 'effort' => $a['effort'], 'enabled' => $a['enabled'], 'profile_id' => $a['profile_id'], 'has_key' => $a['has_key'] ?? true], $agents->List()),
+                'group' => $gateway->groups->Get($app['group_id'] ?? null),
+                'groups' => $gateway->groups->List(),
+                'suggestion' => $gateway->groups->Suggestion($app),
             ]);
         case $path === '/api/agents':
             json_out(['agents' => array_map(fn($a) => $agentView($a) + ['days' => $usage->Days(14, 'agent_id', $a['id'])], $agents->List())]);
@@ -369,6 +376,28 @@ if ($method === 'POST' && str_starts_with($path, '/api/'))
                 json_out(['ok' => true]);
             case $path === '/api/vault/delete':
                 $vault->Delete((string)($b['drive'] ?? ''), (string)($b['app'] ?? ''), (string)($b['name'] ?? ''), (string)($b['password'] ?? ''), (string)($b['item_password'] ?? ''));
+                json_out(['ok' => true]);
+            case $path === '/api/profiles/save':
+                json_out(['ok' => true, 'id' => $gateway->groups->SaveProfile((string)($b['name'] ?? ''), isset($b['id']) && $b['id'] ? (int)$b['id'] : null)]);
+            case ($id = $routeId('~^/api/profiles/(\d+)/delete$~')) !== null:
+                $gateway->groups->DeleteProfile($id);
+                json_out(['ok' => true]);
+            case $path === '/api/groups/save':
+                json_out(['ok' => true, 'id' => $gateway->groups->Save($b, isset($b['id']) && $b['id'] ? (int)$b['id'] : null)]);
+            case ($id = $routeId('~^/api/groups/(\d+)/delete$~')) !== null:
+                $gateway->groups->Delete($id);
+                json_out(['ok' => true]);
+            case ($id = $routeId('~^/api/apps/(\d+)/group$~')) !== null:
+                $gateway->groups->Assign($id, isset($b['group_id']) && $b['group_id'] ? (int)$b['group_id'] : null);
+                json_out(['ok' => true]);
+            case ($id = $routeId('~^/api/apps/(\d+)/suggestion/accept$~')) !== null:
+                $app = $apps->Get($id) ?? json_out(['error' => 'There\'s no such app.'], 404);
+                $key = trim((string)($b['key'] ?? ''));
+                if ($key !== '' && ($problem = Claude::CheckKey($key)) !== null)
+                    json_out(['error' => "Anthropic didn't accept that key: $problem"], 422);
+                json_out(['ok' => true, 'group_id' => $gateway->groups->Accept($app, ['key' => $key, 'key_from' => isset($b['key_from']) && $b['key_from'] ? (int)$b['key_from'] : null])]);
+            case ($id = $routeId('~^/api/apps/(\d+)/suggestion/dismiss$~')) !== null:
+                $gateway->groups->Dismiss($id);
                 json_out(['ok' => true]);
             case $path === '/api/agents/save':
                 $id = isset($b['id']) && $b['id'] ? (int)$b['id'] : null;

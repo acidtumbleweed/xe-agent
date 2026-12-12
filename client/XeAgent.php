@@ -40,15 +40,16 @@ final class XeAgent
 
     /**
      * Says hello (every start: it keeps the tasks current) and returns the connection, or null when xe-agent isn't
-     * running. The key xe-agent gives the app is kept in $keyFile (0600).
+     * running. The key xe-agent gives the app is kept in $keyFile (0600). $group = a group the app suggests (once per
+     * app; the person decides and supplies the key): {name, description?, limit_usd?, agents: [{model, effort, budget_usd}]}.
      */
-    public static function Connect(string $app, string $name, array $tasks, string $keyFile, string $description = ''): ?self
+    public static function Connect(string $app, string $name, array $tasks, string $keyFile, string $description = '', ?array $group = null): ?self
     {
         $api = LocalApi::Find(self::ID);
         if ($api === null)
             return null;
         $key = is_file($keyFile) ? trim((string)file_get_contents($keyFile)) : '';
-        $hello = self::Call($api, 'POST', '/v1/hello', ['app' => $app, 'name' => $name, 'description' => $description, 'tasks' => $tasks], $key);
+        $hello = self::Call($api, 'POST', '/v1/hello', ['app' => $app, 'name' => $name, 'description' => $description, 'tasks' => $tasks] + ($group ? ['group' => $group] : []), $key);
         if (isset($hello['key']))
         {
             $key = $hello['key'];

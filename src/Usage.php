@@ -16,15 +16,22 @@ final class Usage
     {
     }
 
-    /** Spent today + held by calls still out, for an agent or an app. @return array{spent: int, held: int, requests: int} */
+    /**
+     * Spent today + held by calls still out, for an agent, an app or a group of apps ($column 'group_id').
+     * @return array{spent: int, held: int, requests: int}
+     */
     public function Today(string $column, int $id): array
     {
         $this->Expire();
+        $where = match ($column) {
+            'agent_id', 'app_id' => "$column = ?",
+            'group_id' => 'app_id IN (SELECT id FROM apps WHERE group_id = ?)',
+        };
         $row = $this->db->One("SELECT
                 COALESCE(SUM(CASE WHEN status != 'running' THEN cost_micros ELSE 0 END), 0) AS spent,
                 COALESCE(SUM(CASE WHEN status = 'running' THEN reserved_micros ELSE 0 END), 0) AS held,
                 COALESCE(SUM(CASE WHEN status IN ('ok', 'running') THEN 1 ELSE 0 END), 0) AS requests
-            FROM requests WHERE $column = ? AND day = ?", [$id, Clock::Today()]);
+            FROM requests WHERE $where AND day = ?", [$id, Clock::Today()]);
         return ['spent' => (int)$row['spent'], 'held' => (int)$row['held'], 'requests' => (int)$row['requests']];
     }
 
