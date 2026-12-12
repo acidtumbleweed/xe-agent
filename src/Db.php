@@ -157,7 +157,9 @@ final class Db
         if ($have < 4)
         {
             // Profiles (sets of agents; every agent so far is in Default), groups of apps (a profile + limits shared
-            // by its apps), and the group an app suggests for itself.
+            // by its apps), and the group an app suggests for itself. No REFERENCES on added columns: SQLite refuses
+            // one with a non-NULL default while foreign keys are on (Groups keeps them right: a profile with agents or
+            // groups can't be deleted, a deleted group's apps get NULL).
             $this->db->exec(<<<SQL
                 CREATE TABLE IF NOT EXISTS profiles (
                     id INTEGER PRIMARY KEY,
@@ -165,7 +167,7 @@ final class Db
                     created_at TEXT NOT NULL
                 );
                 INSERT OR IGNORE INTO profiles (id, name, created_at) VALUES (1, 'Default', datetime('now'));
-                ALTER TABLE agents ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1 REFERENCES profiles(id);
+                ALTER TABLE agents ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1;
                 CREATE TABLE IF NOT EXISTS groups (
                     id INTEGER PRIMARY KEY,
                     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -175,7 +177,7 @@ final class Db
                     from_app TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
-                ALTER TABLE apps ADD COLUMN group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL;
+                ALTER TABLE apps ADD COLUMN group_id INTEGER;
                 ALTER TABLE apps ADD COLUMN suggestion TEXT;
                 ALTER TABLE apps ADD COLUMN suggestion_status TEXT NOT NULL DEFAULT '';
                 SQL);

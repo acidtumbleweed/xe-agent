@@ -681,6 +681,25 @@ test('vault through xe-agent: the window opens it, the app gets only its own ite
     same(['backup'], array_column($desk->Overview()[0]['items'], 'name'));
 });
 
+test('migration: a version 3 database upgrades with foreign keys on (no REFERENCES on added columns)', function () {
+    $src = (string)file_get_contents(__DIR__ . '/../src/Db.php');
+    ok(!preg_match('/ADD COLUMN[^;]*REFERENCES/i', $src), 'an ALTER TABLE adds a column with REFERENCES, which SQLite can refuse');
+    $file = sys_get_temp_dir() . '/xa-mig-' . bin2hex(random_bytes(4)) . '.db';
+    $db = new XeAgent\Db($file);
+    unset($db);
+    $raw = new SQLite3($file);
+    $raw->exec('PRAGMA foreign_keys = ON');
+    $raw->exec('DROP TABLE groups; DROP TABLE profiles');
+    $raw->exec('ALTER TABLE agents DROP COLUMN profile_id; ALTER TABLE apps DROP COLUMN group_id; ALTER TABLE apps DROP COLUMN suggestion; ALTER TABLE apps DROP COLUMN suggestion_status; PRAGMA user_version = 3');
+    $raw->close();
+    new XeAgent\Db($file);
+    $raw = new SQLite3($file);
+    same(4, (int)$raw->querySingle('PRAGMA user_version'), 'upgraded');
+    same('Default', $raw->querySingle('SELECT name FROM profiles WHERE id = 1'));
+    $raw->close();
+    @unlink($file);
+});
+
 // endregion
 
 echo "\n$passed passed, $failed failed\n";
