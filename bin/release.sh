@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Builds this app as one file people can download and run: <command>-linux-<arch> + .sha256 in dist/release/.
-# It carries its own PHP (phpxe-desktop's static build: `phpxe-desktop runtime fetch`), so nothing needs installing
-# to run it.
+# Builds this app as files people can download and run, in dist/release/ (each with .sha256, and .sig when signed),
+# one per kind of file (how it carries PHP; xe-market lets people choose):
+#   bundled  <command>-linux-<arch>          its own PHP inside (phpxe-desktop's static build): runs anywhere
+#   fetched  <command>-fetched-linux-<arch>  no PHP inside: the newest PHP on the computer that fits, else the
+#                                            runtime it's built with, downloaded once and shared (phpxe-desktop 0.5.21+)
+#   system   <command>-system-linux-<arch>   this computer's PHP (phpxe-desktop's runtime config)
 #
 #   bin/release.sh [version]     version = the tag without "v": must match phpxe-desktop.json's "version"
 #
+# Which kinds: env BUILDS ("bundled fetched"), else xe-deploy.json's "builds" (a list), else all three.
 # Environment: PHPXE_DESKTOP = the phpxe-desktop program (default: the one on PATH); RUNTIME = a runtime already in
 # phpxe-desktop's store to bundle instead of downloading one; PHP_MINOR = the PHP to download (default 8.3);
 # PHPXE_SIGNING_KEY = your signing key (the hex in ~/.config/phpxe-desktop/signing.key): the file gets a .sig
@@ -44,22 +48,46 @@ fi
 
 [ -d vendor ] || composer install --no-dev --no-progress --no-interaction
 
-runtime=${RUNTIME:-}
-if [ -z "$runtime" ]; then
-    # phpxe-desktop's own static PHP (its Static PHP workflow, the "runtimes" release): one set of extensions for
-    # every app. `build` refuses it if it lacks one the app asks for.
-    "$tool" runtime fetch "$minor"
-    runtime="php-$minor-static"
-fi
+builds=${BUILDS:-$(php -r '$c = is_file("xe-deploy.json") ? json_decode(file_get_contents("xe-deploy.json"), true) : null; echo implode(" ", is_array($c["builds"] ?? null) ? $c["builds"] : ["bundled", "fetched", "system"]);')}
+# Fetched files need a phpxe-desktop that makes them (0.5.21 and later).
+have=$("$tool" version | sed -n 's/^phpxe-desktop \([0-9][0-9.]*\).*/\1/p')
+console=$(php -r 'echo json_decode(file_get_contents("phpxe-desktop.json"), true)["kind"] ?? "window";')
+fetched_ok() { [ "$(printf '%s\n' 0.5.21 "$have" | sort -V | head -1)" = 0.5.21 ]; }
 
-out="dist/release/$command-linux-$arch"
 mkdir -p dist/release
-"$tool" build . --mode bundled --runtime "$runtime" -o "$out"
-(cd dist/release && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
-if [ -n "${PHPXE_SIGNING_KEY:-}" ]; then
-    "$tool" sign "$out" --key env
-else
-    rm -f "$out.sig"
-    echo "Not signed (no PHPXE_SIGNING_KEY)."
-fi
-echo "$name $version: $out"
+for kind in $builds; do
+    case "$kind" in
+        bundled) out="dist/release/$command-linux-$arch" ;;
+        fetched|system) out="dist/release/$command-$kind-linux-$arch" ;;
+        *) echo "Unknown kind of file \"$kind\" (bundled, fetched or system)." >&2; exit 1 ;;
+    esac
+    if [ "$kind" = fetched ] && [ "$console" = console ]; then
+        echo "Skipping the fetched file: console apps carry their PHP or use the computer's."
+        continue
+    fi
+    if [ "$kind" = fetched ] && ! fetched_ok; then
+        echo "Skipping the fetched file: phpxe-desktop $have doesn't make them (0.5.21 and later do)."
+        continue
+    fi
+    if [ "$kind" = bundled ]; then
+        runtime=${RUNTIME:-}
+        if [ -z "$runtime" ]; then
+            # phpxe-desktop's own static PHP (the public runtimes index): one set of extensions for every app.
+            # `build` refuses it if it lacks one the app asks for.
+            "$tool" runtime fetch "$minor" --name "php-$minor-static"
+            runtime="php-$minor-static"
+        fi
+        "$tool" build . --mode bundled --runtime "$runtime" -o "$out"
+    else
+        # fetched: pins the newest runtime of the index that fits the app; system: the runner's own PHP protects it.
+        "$tool" build . --mode "$kind" -o "$out"
+    fi
+    (cd dist/release && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+    if [ -n "${PHPXE_SIGNING_KEY:-}" ]; then
+        "$tool" sign "$out" --key env
+    else
+        rm -f "$out.sig"
+        echo "Not signed (no PHPXE_SIGNING_KEY)."
+    fi
+    echo "$name $version ($kind): $out"
+done

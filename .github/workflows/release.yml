@@ -65,7 +65,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          app=$(ls out | grep -v '\.sha256$' | head -1 | sed 's/-linux-.*//')
+          app=$(ls out | grep -v -e '\.sha256$' -e '\.sig$' -e '-fetched-linux-' -e '-system-linux-' | head -1 | sed 's/-linux-.*//')
           cat > notes.md <<EOF
           **Download** the file for your computer (\`x86_64\` for most PCs, \`aarch64\` for ARM such as a Raspberry Pi),
           make it executable and run it:
@@ -76,5 +76,9 @@ jobs:
 
           The first time it offers to add itself to your applications menu. It brings its own PHP; it needs a Linux
           desktop with WebKitGTK 4.1 (\`libwebkit2gtk-4.1-0\`, already on Ubuntu 22.04 and later).
+
+          Smaller files: \`$app-fetched-linux-…\` has no PHP inside (it uses one already on the computer that fits,
+          else downloads one once and shares it between apps), \`$app-system-linux-…\` uses the PHP set up for
+          phpxe-desktop. xe-market lets you choose.
           EOF
           gh release create "$GITHUB_REF_NAME" out/* -R "${{ github.repository }}" --title "$app $GITHUB_REF_NAME" --notes-file notes.md --generate-notes
