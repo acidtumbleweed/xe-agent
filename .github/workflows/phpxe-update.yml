@@ -1,0 +1,21 @@
+# Opens a pull request that updates phpxe when a new version is released: phpxe's notify-consumers workflow sends a
+# repository_dispatch, and the shared update-phpxe workflow (phpxe's docs/UPDATES.md) updates composer.lock, runs the
+# tests and opens the pull request. Run it by hand from the Actions tab to take the newest phpxe any time.
+name: phpxe update
+
+on:
+  repository_dispatch:
+    types: [phpxe-release]
+  workflow_dispatch:
+
+jobs:
+  update:
+    uses: acidtumbleweed/phpxe/.github/workflows/update-phpxe.yml@main
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      version: ${{ github.event.client_payload.version || '' }}
+      extensions: pdo_sqlite, mbstring, gd
+      test: composer test
+      merge: false
