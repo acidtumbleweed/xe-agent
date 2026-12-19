@@ -12,12 +12,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/acidtumbleweed/phpxe.git",
-                "reference": "0969736adcf2a73daff904e795fbf10ead73d608"
+                "reference": "ecacbbc004ed056e1d3cebdee45376759e44288a"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/acidtumbleweed/phpxe/zipball/0969736adcf2a73daff904e795fbf10ead73d608",
-                "reference": "0969736adcf2a73daff904e795fbf10ead73d608",
+                "url": "https://api.github.com/repos/acidtumbleweed/phpxe/zipball/ecacbbc004ed056e1d3cebdee45376759e44288a",
+                "reference": "ecacbbc004ed056e1d3cebdee45376759e44288a",
                 "shasum": ""
             },
             "require": {
@@ -65,10 +65,10 @@
             ],
             "description": "phpxe (PHP Executable): HTML components compiled ahead of time. Contains the assembly (runtime), parser and compiler libraries. Plugins live in their own packages, like acidtumbleweed/phpxe-bulma.",
             "support": {
-                "source": "https://github.com/acidtumbleweed/phpxe/tree/v0.1.6",
+                "source": "https://github.com/acidtumbleweed/phpxe/tree/v0.1.7",
                 "issues": "https://github.com/acidtumbleweed/phpxe/issues"
             },
-            "time": "2026-12-18T18:34:58+00:00"
+            "time": "2026-12-18T21:55:39+00:00"
         },
         {
             "name": "acidtumbleweed/phpxe-desktop",
