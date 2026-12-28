@@ -9,7 +9,7 @@ namespace XeAgent;
  */
 final class Db
 {
-    public const VERSION = 4;
+    public const VERSION = 5;
     private \SQLite3 $db;
 
     public function __construct(string $file)
@@ -180,6 +180,14 @@ final class Db
                 ALTER TABLE apps ADD COLUMN group_id INTEGER;
                 ALTER TABLE apps ADD COLUMN suggestion TEXT;
                 ALTER TABLE apps ADD COLUMN suggestion_status TEXT NOT NULL DEFAULT '';
+                SQL);
+        }
+        if ($have < 5)
+        {
+            // Web searches: how many a request made, and how many one waiting for the person may make.
+            $this->db->exec(<<<SQL
+                ALTER TABLE requests ADD COLUMN searches INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE approvals ADD COLUMN searches INTEGER NOT NULL DEFAULT 0;
                 SQL);
         }
         $this->db->exec('PRAGMA user_version = ' . self::VERSION);

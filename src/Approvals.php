@@ -20,10 +20,10 @@ final class Approvals
     {
     }
 
-    public function Create(int $appId, string $task, string $summary, int $pictures, string $asked, array $options, string $best): int
+    public function Create(int $appId, string $task, string $summary, int $pictures, string $asked, array $options, string $best, int $searches = 0): int
     {
-        return $this->db->Exec('INSERT INTO approvals (app_id, task, summary, pictures, asked_effort, options, best, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-            [$appId, $task, $summary, $pictures, $asked, json_encode($options), $best, Clock::Stamp()]);
+        return $this->db->Exec('INSERT INTO approvals (app_id, task, summary, pictures, asked_effort, options, best, searches, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [$appId, $task, $summary, $pictures, $asked, json_encode($options), $best, $searches, Clock::Stamp()]);
     }
 
     public function SetWindow(int $id, string $label): void
@@ -96,7 +96,7 @@ final class Approvals
 
     private static function View(array $row): array
     {
-        foreach (['id', 'app_id', 'pictures', 'dont_ask'] as $k)
+        foreach (['id', 'app_id', 'pictures', 'searches', 'dont_ask'] as $k)
             $row[$k] = (int)$row[$k];
         $row['dont_ask'] = (bool)$row['dont_ask'];
         $row['options'] = json_decode((string)$row['options'], true) ?: [];

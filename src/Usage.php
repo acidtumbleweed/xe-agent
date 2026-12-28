@@ -89,7 +89,7 @@ final class Usage
         $args[] = max(1, min(200, $limit));
         $rows = $this->db->All('SELECT r.*, a.name AS app_name FROM requests r LEFT JOIN apps a ON a.id = r.app_id WHERE ' . implode(' AND ', $where) . ' ORDER BY r.id DESC LIMIT ?', $args);
         foreach ($rows as &$r)
-            foreach (['id', 'app_id', 'reserved_micros', 'cost_micros', 'input_tokens', 'output_tokens', 'cache_read', 'cache_write', 'ms'] as $k)
+            foreach (['id', 'app_id', 'reserved_micros', 'cost_micros', 'input_tokens', 'output_tokens', 'cache_read', 'cache_write', 'searches', 'ms'] as $k)
                 $r[$k] = (int)$r[$k];
         return $rows;
     }

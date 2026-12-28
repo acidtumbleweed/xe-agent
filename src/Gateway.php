@@ -15,7 +15,7 @@ namespace XeAgent;
  * candidate answers.
  *
  * Abilities: a request only goes to agents whose model has what it needs (the task's `needs`, `vision` when it sends
- * pictures, `schema` when it asks for one).
+ * pictures, `schema` when it asks for one, `search` when it may search the web).
  *
  * Asking first: a costly request (the task is `costly`, the request says `confirm`, or it could cost more than the
  * person's setting `confirm_over_micros`; the person's task choice `ask` always | never wins) waits for the person to
@@ -29,6 +29,10 @@ final class Gateway
     public const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
     /** Tokens counted for a picture before it's sent (the API counts at most ~1,600 for a full-size one). */
     public const IMAGE_TOKENS = 2000;
+
+    /** Web searches: how many `search: true` allows, and the most an app can ask for. */
+    public const SEARCHES = 3;
+    public const MAX_SEARCHES = 10;
 
     /** Asking first: over this, by default (micro-dollars, the most a request could cost; below 0 = never by cost). */
     public const CONFIRM_OVER = 20_000;
@@ -99,8 +103,8 @@ final class Gateway
     }
 
     /**
-     * POST /v1/chat. $in: task, messages, system?, schema?, max_tokens?, effort?, strict?, agent?, confirm?, summary?
-     * @return array text, data (with a schema), stop (end | max_tokens | refusal), effort, stepped_down, agent, usage, cost_usd
+     * POST /v1/chat. $in: task, messages, system?, schema?, max_tokens?, effort?, strict?, agent?, confirm?, summary?, search?
+     * @return array text, data (with a schema), sources (with search), stop (end | max_tokens | refusal), effort, stepped_down, agent, usage, cost_usd
      */
     public function Chat(array $app, array $in): array
     {
@@ -118,6 +122,7 @@ final class Gateway
         $body = self::Body($in);
         $prompt = self::EstimateTokens($body);
         $needs = self::Needs($task, $body, $in);
+        $searches = self::Searches($in);
 
         $refuse = function (string $type, string $message, int $status, array $extra = []) use ($app, $taskName, $effort): never {
             $this->db->Exec("INSERT INTO requests (app_id, task, asked_effort, status, reason, day, started_at, finished_at) VALUES (?, ?, ?, 'refused', ?, ?, ?, ?)",
@@ -146,7 +151,7 @@ final class Gateway
             if ($best === null)
                 $refuse('no_capacity', 'No agent has room for it today.', 503, ['resets_at' => gmdate('c', Clock::Midnight())]);
             $summary = trim(mb_substr(preg_replace('/\s+/u', ' ', (string)($in['summary'] ?? '')), 0, 300));
-            $id = $this->approvals->Create($app['id'], $taskName, $summary, self::Pictures($body), $effort, $options, $best);
+            $id = $this->approvals->Create($app['id'], $taskName, $summary, self::Pictures($body), $effort, $options, $best, $searches);
             if ($this->onApproval !== null)
                 try { ($this->onApproval)($this->approvals->Get($id)); } catch (\Throwable) { }
             $p = $this->approvals->Wait($id, $this->approvalWait, 0.25, $this->whileWaiting);
@@ -168,14 +173,14 @@ final class Gateway
         foreach ($candidates as $agent)
         {
             $maxTokens = self::MaxTokens($in, $agent);
-            $worst = Models::Worst($agent['model'], $prompt, $maxTokens);
+            $worst = Models::Worst($agent['model'], $prompt, $maxTokens, $searches);
             $row = $this->Reserve($app, $agent, $taskName, $effort, $worst, $why, $appLimited);
             if ($row === null)
                 continue;
             $started = microtime(true);
             try
             {
-                $message = Claude::Send((string)$this->agents->Key($agent['id']), $agent['model'], $body + [
+                $message = Claude::Turn((string)$this->agents->Key($agent['id']), $agent['model'], $body + ($searches ? ['tools' => [Claude::SearchTool($searches)]] : []) + [
                     'max_tokens' => $maxTokens,
                     'thinking' => ['type' => 'adaptive'],
                     'output_config' => ['effort' => $agent['effort']] + (isset($in['schema']) ? ['format' => ['type' => 'json_schema', 'schema' => $in['schema']]] : []),
@@ -183,7 +188,7 @@ final class Gateway
             }
             catch (ProviderError $e)
             {
-                $this->Finish($row, 'error', $e->getMessage(), [], $agent, $started);
+                $this->Finish($row, 'error', $e->getMessage(), $e->usage, $agent, $started, self::Cost($agent, $e->usage));
                 if (str_starts_with($e->type, 'agent_'))
                     $this->agents->Failed($agent['id'], $e->getMessage());
                 if ($e->retry)
@@ -196,8 +201,7 @@ final class Gateway
             }
             $this->agents->Worked($agent['id']);
             $u = $message['usage'] ?? [];
-            $cost = Models::Cost($agent['model'], (int)($u['input_tokens'] ?? 0), (int)($u['output_tokens'] ?? 0),
-                (int)($u['cache_read_input_tokens'] ?? 0), (int)($u['cache_creation_input_tokens'] ?? 0));
+            $cost = self::Cost($agent, $u);
             $stop = match ($message['stop_reason'] ?? '') {
                 'max_tokens' => 'max_tokens',
                 'refusal' => 'refusal',
@@ -205,7 +209,7 @@ final class Gateway
             };
             $this->Finish($row, 'ok', '', $u, $agent, $started, $cost, $stop);
             $this->After();
-            $text = implode('', array_map(fn($b) => $b['text'] ?? '', array_filter($message['content'] ?? [], fn($b) => ($b['type'] ?? '') === 'text')));
+            $text = self::Text($message['content'] ?? [], isset($in['schema']));
             $out = [
                 'id' => $row,
                 'text' => $stop === 'refusal' ? '' : $text,
@@ -217,6 +221,8 @@ final class Gateway
                 'usage' => ['input_tokens' => (int)($u['input_tokens'] ?? 0) + (int)($u['cache_read_input_tokens'] ?? 0) + (int)($u['cache_creation_input_tokens'] ?? 0), 'output_tokens' => (int)($u['output_tokens'] ?? 0)],
                 'cost_usd' => round($cost / 1_000_000, 6),
             ];
+            if ($searches)
+                $out += ['searches' => (int)($u['searches'] ?? 0), 'sources' => self::Sources($message['content'] ?? [])];
             if (isset($in['schema']))
                 $out['data'] = $stop === 'end' ? json_decode($text, true) : null;
             return $out;
@@ -235,7 +241,7 @@ final class Gateway
         if (($task['ask'] ?? null) === 'always' || $task['app_costly'] || !empty($in['confirm']))
             return true;
         $over = (int)$this->db->Setting('confirm_over_micros', self::CONFIRM_OVER);
-        return $over >= 0 && Models::Worst($first['model'], $prompt, self::MaxTokens($in, $first)) > $over;
+        return $over >= 0 && Models::Worst($first['model'], $prompt, self::MaxTokens($in, $first), self::Searches($in)) > $over;
     }
 
     /**
@@ -259,7 +265,7 @@ final class Gateway
             {
                 if (array_diff($needs, $a['abilities']))
                     continue;
-                $worst = Models::Worst($a['model'], $prompt, self::MaxTokens($in, $a));
+                $worst = Models::Worst($a['model'], $prompt, self::MaxTokens($in, $a), self::Searches($in));
                 $t = $this->usage->Today('agent_id', $a['id']);
                 if ($t['spent'] + $t['held'] + $worst > $a['budget_micros'])
                 {
@@ -295,7 +301,63 @@ final class Gateway
         return min((int)($in['max_tokens'] ?? 0) ?: Effort::MAX_TOKENS[$agent['effort']], Models::CLAUDE[$agent['model']]['max_out']);
     }
 
-    /** What a request needs: the task's needs, vision for pictures, schema for a schema. @return list<string> */
+    /** The web searches a request may make: 0, or 1 to MAX_SEARCHES. */
+    private static function Searches(array $in): int
+    {
+        $s = $in['search'] ?? false;
+        return $s === true ? self::SEARCHES : (int)$s;
+    }
+
+    private static function Cost(array $agent, array $u): int
+    {
+        return Models::Cost($agent['model'], (int)($u['input_tokens'] ?? 0), (int)($u['output_tokens'] ?? 0),
+            (int)($u['cache_read_input_tokens'] ?? 0), (int)($u['cache_creation_input_tokens'] ?? 0), (int)($u['searches'] ?? 0));
+    }
+
+    /** The answer's text: what comes after the last search ("Let me look that up" isn't it); for JSON the last text alone. */
+    private static function Text(array $content, bool $json): string
+    {
+        $all = [];
+        $after = [];
+        foreach ($content as $b)
+            if (($b['type'] ?? '') === 'web_search_tool_result')
+                $after = [];
+            elseif (($b['type'] ?? '') === 'text')
+                $all[] = $after[] = $b['text'] ?? '';
+        return $json ? (string)end($all) : implode('', $after ?: $all);
+    }
+
+    /**
+     * The pages the searches found, those the answer cites first (an answer with a schema cites none).
+     * @return list<array{url: string, title: string, age: string, cited: bool}> at most 20
+     */
+    private static function Sources(array $content): array
+    {
+        $out = [];
+        $add = function (mixed $s, bool $cited) use (&$out) {
+            $url = $s['url'] ?? null;
+            if (!is_string($url) || strlen($url) > 2000 || !preg_match('~^https?://[^\s/]~i', $url))
+                return;
+            $out[$url] ??= ['url' => $url, 'title' => '', 'age' => '', 'cited' => false];
+            $out[$url]['title'] = $out[$url]['title'] ?: mb_substr((string)($s['title'] ?? ''), 0, 300);
+            $out[$url]['age'] = $out[$url]['age'] ?: mb_substr((string)($s['page_age'] ?? ''), 0, 60);
+            $out[$url]['cited'] = $out[$url]['cited'] || $cited;
+        };
+        foreach ($content as $b)
+        {
+            // A search that failed has one error there, not a list.
+            if (($b['type'] ?? '') === 'web_search_tool_result' && is_array($b['content'] ?? null) && array_is_list($b['content']))
+                foreach ($b['content'] as $r)
+                    $add($r, false);
+            foreach (($b['type'] ?? '') === 'text' ? $b['citations'] ?? [] : [] as $c)
+                $add($c, true);
+        }
+        $out = array_values($out);
+        usort($out, fn($a, $b) => $b['cited'] <=> $a['cited']);
+        return array_slice($out, 0, 20);
+    }
+
+    /** What a request needs: the task's needs, vision for pictures, schema for a schema, search. @return list<string> */
     public static function Needs(array $task, array $body, array $in): array
     {
         $needs = $task['needs'] ?? [];
@@ -303,12 +365,14 @@ final class Gateway
             $needs[] = 'vision';
         if (isset($in['schema']))
             $needs[] = 'schema';
+        if (self::Searches($in))
+            $needs[] = 'search';
         return array_values(array_unique($needs));
     }
 
     private static function NeedsText(array $needs, bool $long = true): string
     {
-        $words = array_map(fn($n) => ['vision' => 'see pictures', 'schema' => 'answer in a set format'][$n] ?? $n, $needs);
+        $words = array_map(fn($n) => ['vision' => 'see pictures', 'schema' => 'answer in a set format', 'search' => 'search the web'][$n] ?? $n, $needs);
         return ($long ? 'can ' : '') . implode(' and ', $words);
     }
 
@@ -391,9 +455,9 @@ final class Gateway
 
     private function Finish(int $row, string $status, string $reason, array $u, array $agent, float $started, int $cost = 0, string $stop = ''): void
     {
-        $this->db->Exec('UPDATE requests SET status = ?, reason = ?, cost_micros = ?, input_tokens = ?, output_tokens = ?, cache_read = ?, cache_write = ?, stop = ?, finished_at = ?, ms = ? WHERE id = ?', [
+        $this->db->Exec('UPDATE requests SET status = ?, reason = ?, cost_micros = ?, input_tokens = ?, output_tokens = ?, cache_read = ?, cache_write = ?, searches = ?, stop = ?, finished_at = ?, ms = ? WHERE id = ?', [
             $status, mb_substr($reason, 0, 500), $cost, (int)($u['input_tokens'] ?? 0), (int)($u['output_tokens'] ?? 0),
-            (int)($u['cache_read_input_tokens'] ?? 0), (int)($u['cache_creation_input_tokens'] ?? 0), $stop, Clock::Stamp(),
+            (int)($u['cache_read_input_tokens'] ?? 0), (int)($u['cache_creation_input_tokens'] ?? 0), (int)($u['searches'] ?? 0), $stop, Clock::Stamp(),
             (int)round((microtime(true) - $started) * 1000), $row,
         ]);
     }
@@ -440,6 +504,9 @@ final class Gateway
             throw new ApiError('bad_request', '"schema" is a JSON schema whose type is object.', 422);
         if (isset($in['max_tokens']) && (!is_int($in['max_tokens']) || $in['max_tokens'] < 1))
             throw new ApiError('bad_request', '"max_tokens" is a whole number above 0.', 422);
+        $s = $in['search'] ?? false;
+        if (!is_bool($s) && (!is_int($s) || $s < 0 || $s > self::MAX_SEARCHES))
+            throw new ApiError('bad_request', '"search" is true, or the most searches it may make (up to ' . self::MAX_SEARCHES . ').', 422);
         return $body;
     }
 

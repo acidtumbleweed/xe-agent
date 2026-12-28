@@ -16,7 +16,7 @@ extension (`Db`; the bundled static PHP has no pdo_sqlite). No Composer packages
   Keep `Reserve()` one `Db::Write` (BEGIN IMMEDIATE): check agent budget + app limit and insert the `running` row
   together, holding `Models::Worst` (prompt estimate + max_tokens at the model's price). `Usage::Expire` frees rows of
   dead workers after `STALE`. Provider errors with `retry` move to the next candidate; a 400 doesn't.
-- **Abilities** = `Models::ABILITIES` (vision, schema) per model; `Gateway::Needs` = task `needs` + pictures + schema,
+- **Abilities** = `Models::ABILITIES` (vision, schema, search) per model; `Gateway::Needs` = task `needs` + pictures + schema + search,
   candidates without them are dropped (the no_capacity message names the missing one). A new ability = an `ABILITIES`
   entry + the models that have it.
 - **Asking first** = `Approvals` (table `approvals`): `Gateway::MustAsk` (task `ask` never/always, else app `costly` or
@@ -37,10 +37,15 @@ extension (`Db`; the bundled static PHP has no pdo_sqlite). No Composer packages
   Default); a pinned agent outside it is refused; `Reserve()` also checks the group's money limit and `Chat` its
   requests (`Usage::Today('group_id')`). A hello's `group` = a suggestion (`Suggest`, one per app); `Accept` makes
   profile + agents + group in one `Write`, the key given or `key_from` (copied from an agent; never sent to the app).
+- **Web search** (`search` in a chat: true = 3, at most 10) = Claude's server tool, `Claude::SearchTool`, called directly
+  (`allowed_callers`): the default, from code in a container, stops counting a paused turn's searches to `max_uses`.
+  `Claude::Turn` takes up `pause_turn` again (content sent back unchanged, max_tokens for the whole turn) and adds the
+  usage up; a failure after a paused part still costs that part (`ProviderError::$usage`). `Models::Worst` holds
+  `SEARCH` + `SEARCH_TOKENS` per search, read again after each (an estimate, not a limit). With a schema the JSON is the LAST text.
 - **Money** is integer micro-dollars everywhere (`Models::Cost`, rounded up); prices in `Models::CLAUDE` from Anthropic's
   pricing (input excludes cache tokens; cache writes 1.25×; Haiku's long-prompt card over 100K). A new model = an entry
   there (+ its prices), nothing else. Days = the computer's time zone (`Clock`), budgets reset at local midnight.
-- **Claude calls** (`Claude::Send`): raw HTTP, always streamed (`Sse` puts it back together), `thinking: adaptive`,
+- **Claude calls** (`Claude::Turn` → `Send`): raw HTTP, always streamed (`Sse` puts it back together), `thinking: adaptive`,
   `output_config.effort` = the agent's level, `format` json_schema for `schema`. No server-side `fallbacks` (costs
   stay exact); a refusal is `stop: refusal`. Apps' messages are provider-neutral (`Gateway::Body`): keep the /v1
   format free of Claude-only fields so other providers can be added as another `provider` on agents.

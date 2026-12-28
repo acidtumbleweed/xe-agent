@@ -39,9 +39,16 @@ A request names a task, and may ask for an effort level.
 5. Nobody has room → the app gets `no_capacity` (or `app_limit`) with the reason and when budgets start again
    (midnight, your time).
 
-**Abilities.** Each model says what it can do: `vision` (sees pictures) and `schema` (answers in a set format). A
+**Abilities.** Each model says what it can do: `vision` (sees pictures), `schema` (answers in a set format) and `search` (searches the web). A
 request only goes to agents that can do what it needs: the task's `needs`, plus `vision` when it sends pictures and
-`schema` when it sends a schema. The window shows each agent's abilities.
+`schema` when it sends a schema, and `search` when it may search. The window shows each agent's abilities.
+
+**Web search.** An app can let the agent search the web for an answer (`search`). The searches run at Anthropic, and
+the agent writes them from what the app sent. Each costs $0.01, and what it finds is read as input, again after every
+further search: three searches can cost several times the same question without them. What's held for them is a
+generous estimate (10,000 tokens per search), not a hard limit; what they really cost is counted afterwards. The approval window says when a
+request may search and how often, and Activity how many searches it made. If a key's organization has web search
+switched off in the Claude Console, the next agent is tried.
 
 ### Asking you first
 
@@ -50,7 +57,7 @@ the app calls the task `costly`, or the request says `confirm`, or it could cost
 amount (Settings; $0.02 to start, off = never by cost). Each task has its own **Ask me first** in the window: as set
 (the rules above), always, or never.
 
-The window shows the app, the task, what the app says it's about to do and how many pictures it sends, and every
+The window shows the app, the task, what the app says it's about to do, how many pictures it sends and whether it may search the web, and every
 effort level with the agent that would answer and the most it could cost. The best level is picked for you: the one
 asked for when it has room, else the highest below it with room (a used-up budget, say), else the nearest above.
 Choose another, then **Approve** or **Reject**; "Don't ask again" sets that task to never. The app's call waits up to 5
@@ -115,9 +122,9 @@ $tags = $ai->Ask('tags', 'Tag this photo.', [
 
 | | |
 |---|---|
-| `POST /v1/hello` | `{app, name, description?, tasks: [{name, label?, description?, effort?, strict?, needs?, costly?}], group?: {name, description?, limit_usd?, agents: [{model, effort, budget_usd}] (1–6)}}` (`needs`: a list of abilities, `vision` / `schema`; `costly`: always ask the person first; `group`: a group the app suggests, once per app: the person accepts it with a key of theirs, or not) → `{app, status, tasks, key?, group, suggestion}` (`group` = the name of its group or null; `suggestion` = '' / waiting / used / dismissed). Say it at every start (it keeps your tasks current). `key` comes only when one is issued: keep it. Without your key (lost, or someone else using your id) a new key is issued and the app waits for the person again. |
-| `GET /v1/status` | `{status, limit_reached, requests_today, tasks: [{name, effort, strict, changed}], levels: {low: bool, …}, abilities: {vision: bool, schema: bool}, resets_at}`: which effort levels have room right now and which abilities some agent offers. |
-| `POST /v1/chat` | `{task, messages: [{role, content}], system?, schema?, max_tokens?, effort?, strict?, agent?, summary?, confirm?, cache?}` → `{id, text, data?, stop, effort, asked_effort, stepped_down, agent, usage: {input_tokens, output_tokens}, cost_usd}`. `content` is text or a list of `{type: "text", text}` / `{type: "image", media_type, data}` (base64 JPEG, PNG, GIF, WebP). The last message is the user's. With `schema` (a JSON schema of an object) the answer is that JSON, parsed in `data`. `stop`: `end`, `max_tokens` (cut short) or `refusal` (the model declined; `text` is empty). `summary` = one line for the person when they're asked first (what you're about to do); `confirm: true` = ask them whatever it costs. `cache: true` = the same long `system` comes again soon (a look-up loop, a chat): it's cached with a breakpoint at its end, and so is the conversation, so later calls pay a tenth for what they repeat (a one-off pays a quarter more for the write, so leave it off then). `effort` in the answer is the level they approved. |
+| `POST /v1/hello` | `{app, name, description?, tasks: [{name, label?, description?, effort?, strict?, needs?, costly?}], group?: {name, description?, limit_usd?, agents: [{model, effort, budget_usd}] (1–6)}}` (`needs`: a list of abilities, `vision` / `schema` / `search`; `costly`: always ask the person first; `group`: a group the app suggests, once per app: the person accepts it with a key of theirs, or not) → `{app, status, tasks, key?, group, suggestion}` (`group` = the name of its group or null; `suggestion` = '' / waiting / used / dismissed). Say it at every start (it keeps your tasks current). `key` comes only when one is issued: keep it. Without your key (lost, or someone else using your id) a new key is issued and the app waits for the person again. |
+| `GET /v1/status` | `{status, limit_reached, requests_today, tasks: [{name, effort, strict, changed}], levels: {low: bool, …}, abilities: {vision: bool, schema: bool, search: bool}, resets_at}`: which effort levels have room right now and which abilities some agent offers. |
+| `POST /v1/chat` | `{task, messages: [{role, content}], system?, schema?, max_tokens?, effort?, strict?, agent?, summary?, confirm?, cache?, search?}` → `{id, text, data?, sources?, searches?, stop, effort, asked_effort, stepped_down, agent, usage: {input_tokens, output_tokens}, cost_usd}`. `content` is text or a list of `{type: "text", text}` / `{type: "image", media_type, data}` (base64 JPEG, PNG, GIF, WebP). The last message is the user's. With `schema` (a JSON schema of an object) the answer is that JSON, parsed in `data`. `stop`: `end`, `max_tokens` (cut short) or `refusal` (the model declined; `text` is empty). `summary` = one line for the person when they're asked first (what you're about to do); `confirm: true` = ask them whatever it costs. `cache: true` = the same long `system` comes again soon (a look-up loop, a chat): it's cached with a breakpoint at its end, and so is the conversation, so later calls pay a tenth for what they repeat (a one-off pays a quarter more for the write, so leave it off then). `search: true` (3 searches at most) or a number up to 10 = the agent may search the web; `sources` = the pages found, `[{url, title, age, cited}]`, those the answer cites first (with a `schema` none is marked: the JSON carries no citations). Show them with the answer, as text: they're other people's. `effort` in the answer is the level they approved. |
 | `GET /v1/vault/drives` | `{drives: [{path, name, writable, vault}]}`: the removable drives plugged in. |
 | `POST /v1/vault/list` | `{drive?}` → `{items: [{drive, drive_name, name, label, saved, bytes, locked}]}`: your app's own items in the vaults plugged in. No password needed: only these facts. |
 | `POST /v1/vault/save` | `{name, data, label?, drive?, protect?}` → `{saved: {drive, name, label, saved, bytes, locked}}`. `name`: letters, digits, `.` `_` `-` (64 at most); `data`: base64, 20 MB at most; `label`: what the person reads; `drive`: a path from `/v1/vault/drives` (else they pick); `protect`: suggest a password of its own. Waits (up to 5 minutes) while the person opens the vault. An item of that name is replaced. |
@@ -148,7 +155,7 @@ phpxe-desktop run .                 # as the desktop app
 `XEAGENT_OPEN_API=1` lets `/v1/` through without the local API's secret, and `XEAGENT_FAKE_CLAUDE=1` answers with
 made-up replies and accepts any `sk-ant-…` key; `XEAGENT_DRIVES=<folder>` makes each folder in
 `<folder>/run/media/you/` a plugged-in drive for the vault; a request with a schema gets the JSON in the file named by
-`XEAGENT_FAKE_JSON` (to try an app's handling), else the smallest answer that fits. They work only outside
+`XEAGENT_FAKE_JSON` (to try an app's handling), else the smallest answer that fits, and one that may search a made-up search with two pages. They work only outside
 phpxe-desktop. An app run in a browser finds this xe-agent through an advert you write yourself: a
 `phpxe-desktop/services/com.acidtumbleweed.xeagent.json` (`id`, `url` http://127.0.0.1:8190, any `secret`, the
 server's `pid`) under the `XDG_RUNTIME_DIR` you give the app.

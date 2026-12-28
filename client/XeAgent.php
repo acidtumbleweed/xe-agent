@@ -17,7 +17,7 @@ use Phpxe\Desktop\LocalApi;
  *     $r = $ai->Ask('summarize', $noteText, ['system' => 'Summarize in two sentences.']);
  *     echo $r['text'];
  *
- * A task may say what it `needs` (abilities: 'vision' to send pictures, 'schema' for a set answer format) and that it's
+ * A task may say what it `needs` (abilities: 'vision' to send pictures, 'schema' for a set answer format, 'search' to search the web) and that it's
  * `costly`: then the person approves each request in xe-agent's own window, choosing its effort, and Ask() waits for
  * them (up to 5 minutes). Say what the request will do in `summary`: it's what they read there.
  *
@@ -78,8 +78,10 @@ final class XeAgent
      * images (a list of file paths or ['media_type' => …, 'data' => base64] sent before the text), confirm (ask the
      * person first even if the task isn't costly), summary (what the person reads when asked: say what it will do),
      * cache (true: the same long system prompt comes again soon, as in a look-up loop or a chat: it's cached, and later
-     * calls pay a tenth for it; a one-off pays a quarter more, so leave it off then).
-     * @return array text, data, stop (end | max_tokens | refusal), effort, stepped_down, agent, usage, cost_usd
+     * calls pay a tenth for it; a one-off pays a quarter more, so leave it off then), search (true, or the most
+     * searches it may make, up to 10: the agent may look things up on the web; the pages come back in `sources`).
+     * Pages and titles are other people's text: show them as text, and show the sources with the answer.
+     * @return array text, data, sources (with search: [{url, title, age, cited}]), searches, stop (end | max_tokens | refusal), effort, stepped_down, agent, usage, cost_usd
      */
     public function Ask(string $task, string|array $prompt, array $opts = []): array
     {

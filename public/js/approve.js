@@ -42,7 +42,8 @@ async function show() {
     <div><b>${h(task)}</b>${p.task_description ? `<div class="small muted">${h(p.task_description)}</div>` : ''}</div>
     ${p.summary ? `<p class="ask">${h(p.summary)}</p>` : ''}
     ${p.pictures ? `<p class="small muted" style="margin:0">It sends ${p.pictures === 1 ? 'a picture' : p.pictures + ' pictures'} to the agent.</p>` : ''}
-    <fieldset class="levels"><legend class="small muted" style="margin-bottom:6px">Effort (the agent that would answer, and the most it could cost)</legend>
+    ${p.searches ? `<p class="small muted" style="margin:0">It may search the web (${p.searches === 1 ? 'once' : `up to ${p.searches} times`}): the agent writes the searches from what the app sends.</p>` : ''}
+    <fieldset class="levels"><legend class="small muted" style="margin-bottom:6px">Effort (the agent that would answer, and ${p.searches ? 'about ' : ''}the most it could cost)</legend>
       ${p.options.slice().reverse().map((o) => `<label class="level${o.available ? '' : ' off'}" title="${h(o.why)}">
         <input type="radio" name="effort" value="${o.level}" ${o.available ? '' : 'disabled'} ${o.level === p.best ? 'checked' : ''}>
         <b>${h(o.label)}</b>

@@ -6,7 +6,7 @@
  * For apps (phpxe-desktop's local API: only programs of this OS user that read the advert's secret get here):
  *   POST /v1/hello      {app, name, description?, tasks: [{name, label?, description?, effort?, strict?}]}
  *   GET  /v1/status
- *   POST /v1/chat       {task, messages, system?, schema?, max_tokens?, effort?, strict?, agent?, confirm?, summary?}
+ *   POST /v1/chat       {task, messages, system?, schema?, max_tokens?, effort?, strict?, agent?, confirm?, summary?, search?}
  *                       (a costly one waits while the person approves it in xe-agent's own window: /approve)
  *   GET  /v1/vault/drives                  the drives plugged in
  *   POST /v1/vault/list    {drive?}         the app's own items in the vaults plugged in
@@ -137,7 +137,8 @@ $vault->onEnded = \Closure::fromCallable($closeApproval);
 
 // Working on the page without spending anything: XEAGENT_FAKE_CLAUDE=1 (outside phpxe-desktop only) answers every call
 // with a short made-up reply and accepts keys that start with sk-ant-. A request with a schema gets the JSON in the
-// file XEAGENT_FAKE_JSON (for trying an app), else the smallest answer that fits the schema.
+// file XEAGENT_FAKE_JSON (for trying an app), else the smallest answer that fits the schema. One that may search makes
+// a made-up search first.
 if (!$desktop && getenv('XEAGENT_FAKE_CLAUDE') === '1')
     Claude::$transport = function (array $body, string $key): array {
         $text = 'A made-up answer at ' . ($body['output_config']['effort'] ?? '?') . ' effort from ' . $body['model'] . '.';
@@ -156,10 +157,18 @@ if (!$desktop && getenv('XEAGENT_FAKE_CLAUDE') === '1')
             $text = $file !== '' && is_file($file) ? trim((string)file_get_contents($file)) : json_encode($fill($schema));
         }
         $e = fn($t, $d) => "event: $t\ndata: " . json_encode(['type' => $t] + $d) . "\n\n";
-        return [200, $e('message_start', ['message' => ['usage' => ['input_tokens' => 120]]])
-            . $e('content_block_start', ['index' => 0, 'content_block' => ['type' => 'text', 'text' => '']])
-            . $e('content_block_delta', ['index' => 0, 'delta' => ['type' => 'text_delta', 'text' => $text]])
-            . $e('message_delta', ['delta' => ['stop_reason' => 'end_turn'], 'usage' => ['output_tokens' => 80]])
+        $found = '';
+        if (isset($body['tools']))
+            $found = $e('content_block_start', ['index' => 0, 'content_block' => ['type' => 'server_tool_use', 'id' => 'srvtoolu_fake', 'name' => 'web_search', 'input' => (object)[]]])
+                . $e('content_block_delta', ['index' => 0, 'delta' => ['type' => 'input_json_delta', 'partial_json' => '{"query":"made up"}']])
+                . $e('content_block_stop', ['index' => 0])
+                . $e('content_block_start', ['index' => 1, 'content_block' => ['type' => 'web_search_tool_result', 'tool_use_id' => 'srvtoolu_fake', 'content' => [
+                    ['type' => 'web_search_result', 'url' => 'https://example.com/made-up', 'title' => 'A made-up page', 'page_age' => 'May 1, 2026', 'encrypted_content' => 'x'],
+                    ['type' => 'web_search_result', 'url' => 'https://example.org/another', 'title' => 'Another <b>made-up</b> page', 'page_age' => null, 'encrypted_content' => 'x']]]]);
+        return [200, $e('message_start', ['message' => ['usage' => ['input_tokens' => 120]]]) . $found
+            . $e('content_block_start', ['index' => 2, 'content_block' => ['type' => 'text', 'text' => '']])
+            . $e('content_block_delta', ['index' => 2, 'delta' => ['type' => 'text_delta', 'text' => $text]])
+            . $e('message_delta', ['delta' => ['stop_reason' => 'end_turn'], 'usage' => ['output_tokens' => 80, 'server_tool_use' => ['web_search_requests' => $found === '' ? 0 : 1]]])
             . $e('message_stop', [])];
     };
 

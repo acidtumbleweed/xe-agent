@@ -46,6 +46,7 @@ final class Sse
                     'text_delta' => $block['text'] = ($block['text'] ?? '') . ($d['text'] ?? ''),
                     'thinking_delta' => $block['thinking'] = ($block['thinking'] ?? '') . ($d['thinking'] ?? ''),
                     'signature_delta' => $block['signature'] = $d['signature'] ?? '',
+                    'citations_delta' => $block['citations'][] = $d['citation'] ?? [],
                     'input_json_delta' => $this->json[$i] = ($this->json[$i] ?? '') . ($d['partial_json'] ?? ''),
                     default => null,
                 };
@@ -78,6 +79,11 @@ final class Sse
             throw new ProviderError('incomplete', 'The answer was cut short.', 0, true);
         ksort($this->message['content']);
         $this->message['content'] = array_values($this->message['content']);
+        // Sent back as it came when a turn goes on (Claude::Turn): an empty input is {}, not [].
+        foreach ($this->message['content'] as &$block)
+            if (($block['input'] ?? null) === [])
+                $block['input'] = new \stdClass();
+        unset($block);
         return $this->message;
     }
 }

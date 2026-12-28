@@ -1,6 +1,7 @@
 // xe-agent's page: the overview, the agents in their effort lanes, each app (its limits and tasks), the activity and
 // the settings. Everything comes from /api (see public/index.php).
 
+const ABILITY = { vision: 'sees pictures', schema: 'set format', search: 'searches the web' };
 const qs = (sel, root = document) => root.querySelector(sel);
 const qsa = (sel, root = document) => [...root.querySelectorAll(sel)];
 const h = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -312,7 +313,7 @@ $answer = $agent->Request('POST', '/v1/chat', [...]);           // with X-Xe-Age
       <div class="box"><h3>Tasks</h3>
         ${d.tasks.length ? `<table class="all"><thead><tr><th>Task</th><th>Effort</th><th>If its level is full</th><th>Agent</th><th>Ask me first</th><th class="num">Today</th></tr></thead><tbody>
           ${d.tasks.map((t) => `<tr><td><b>${h(t.label || t.name)}</b>${t.label ? ` <span class="mono small muted">${h(t.name)}</span>` : ''}${t.description ? `<div class="small muted">${h(t.description)}</div>` : ''}
-              ${t.needs.length || t.app_costly ? `<div>${t.needs.map((n) => `<span class="badge">${h(n === 'vision' ? 'sees pictures' : n === 'schema' ? 'set format' : n)}</span>`).join(' ')} ${t.app_costly ? '<span class="badge warn">costly</span>' : ''}</div>` : ''}</td>
+              ${t.needs.length || t.app_costly ? `<div>${t.needs.map((n) => `<span class="badge">${h(ABILITY[n] ?? n)}</span>`).join(' ')} ${t.app_costly ? '<span class="badge warn">costly</span>' : ''}</div>` : ''}</td>
             <td>${effortSelect(t)}</td><td>${strictSelect(t)}</td><td>${agentSelect(t)}</td><td>${askSelect(t)}</td>
             <td class="num">${t.requests ? usd(t.spent) + '<div class="small muted">' + plural(t.requests, 'request', 'requests') + '</div>' : '<span class="muted">—</span>'}</td></tr>`).join('')}
           </tbody></table>
@@ -381,7 +382,7 @@ function lanes(agents, tools) {
       ${lane.length ? lane.map((a, i) => `<div class="card${a.enabled ? '' : ' off'}">
         <div class="title"><span title="${h(a.name)}">${h(a.name)}</span>${lane.length > 1 ? `<span class="order">${i + 1}${['st', 'nd', 'rd'][i] ?? 'th'}</span>` : ''}</div>
         <div class="small muted">${h(a.model_label)}${a.enabled ? '' : ' · off'}</div>
-        <div class="abilities">${a.abilities.map((x) => `<span class="badge" title="${h(state.meta.abilities[x] ?? x)}">${h(x === 'vision' ? 'sees pictures' : x === 'schema' ? 'set format' : x)}</span>`).join('')}</div>
+        <div class="abilities">${a.abilities.map((x) => `<span class="badge" title="${h(state.meta.abilities[x] ?? x)}">${h(ABILITY[x] ?? x)}</span>`).join('')}</div>
         ${meter(a.spent, a.held, a.budget_micros)}
         <div class="small muted">${usd(a.spent)} of ${usd(a.budget_micros)}${a.requests ? ' · ' + plural(a.requests, 'request', 'requests') : ''}</div>
         ${a.last_error ? `<div class="err" title="${h(when(a.last_error_at))}">${h(a.last_error)}</div>` : ''}
@@ -407,7 +408,7 @@ function activityTable(rows, withApp) {
       <td class="mono small">${h(r.task)}</td><td>${h(r.agent_name || '—')}</td>
       <td class="small">${r.effort && r.effort !== r.asked_effort ? `${h(r.asked_effort)} → <b>${h(r.effort)}</b>` : h(r.effort || r.asked_effort)}</td>
       <td>${reqStatus(r)}${r.reason ? `<div class="small muted">${h(r.reason)}</div>` : ''}</td>
-      <td class="num small">${r.input_tokens || r.output_tokens ? `${tokens(r.input_tokens + r.cache_read + r.cache_write)} / ${tokens(r.output_tokens)}` : ''}</td>
+      <td class="num small">${r.input_tokens || r.output_tokens ? `${tokens(r.input_tokens + r.cache_read + r.cache_write)} / ${tokens(r.output_tokens)}` : ''}${r.searches ? `<div class="muted">${r.searches} web ${r.searches === 1 ? 'search' : 'searches'}</div>` : ''}</td>
       <td class="num">${r.cost_micros ? usdExact(r.cost_micros) : ''}${r.ms ? `<div class="small muted">${(r.ms / 1000).toFixed(1)} s</div>` : ''}</td></tr>`).join('')}</tbody></table>`;
 }
 

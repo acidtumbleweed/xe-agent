@@ -367,6 +367,126 @@ test('structured answers, refusals, pictures, and what apps must send', function
     refused(fn() => $g->Chat($app, ['task' => 't', 'schema' => ['type' => 'string']] + $ask()), 'bad_request');
 });
 
+/** A streamed answer made of whole blocks (text streams as deltas, its citations too). */
+function sseBlocks(array $blocks, array $usage, string $stop = 'end_turn'): string
+{
+    $e = fn($type, $data) => "event: $type\ndata: " . json_encode(['type' => $type] + $data) . "\n\n";
+    $out = $e('message_start', ['message' => ['id' => 'msg_1', 'model' => 'x', 'usage' => ['input_tokens' => 1, 'output_tokens' => 1]]]);
+    foreach ($blocks as $i => $b)
+    {
+        $deltas = [];
+        if ($b['type'] === 'text')
+        {
+            $deltas = [['type' => 'text_delta', 'text' => $b['text']], ...array_map(fn($c) => ['type' => 'citations_delta', 'citation' => $c], $b['citations'] ?? [])];
+            $b = ['type' => 'text', 'text' => ''];
+        }
+        elseif ($b['type'] === 'server_tool_use' && $b['input'])
+        {
+            $deltas = [['type' => 'input_json_delta', 'partial_json' => json_encode($b['input'])]];
+            $b['input'] = (object)[];
+        }
+        $out .= $e('content_block_start', ['index' => $i, 'content_block' => $b]);
+        foreach ($deltas as $d)
+            $out .= $e('content_block_delta', ['index' => $i, 'delta' => $d]);
+        $out .= $e('content_block_stop', ['index' => $i]);
+    }
+    return $out . $e('message_delta', ['delta' => ['stop_reason' => $stop], 'usage' => $usage]) . $e('message_stop', []);
+}
+$use = fn(string $id, array $input = ['query' => 'q']) => ['type' => 'server_tool_use', 'id' => $id, 'name' => 'web_search', 'input' => $input];
+$found = fn(string $id, array $list) => ['type' => 'web_search_tool_result', 'tool_use_id' => $id, 'content' => $list];
+$page = fn(string $url, string $title = 'T') => ['type' => 'web_search_result', 'url' => $url, 'title' => $title, 'encrypted_content' => 'e', 'page_age' => null];
+
+test('web search: the tool is sent, sources come back (cited first, only web pages), searches cost money', function () use (&$answers, &$calls, $ask, $use, $found, $page) {
+    $g = world();
+    $a = agent($g, 'Search', 'medium', 5);
+    $app = app($g);
+    $key = $g->agents->Key($a['id']);
+    $answers[$key] = fn() => [200, sseBlocks([['type' => 'text', 'text' => 'Let me look.'], $use('1'),
+        $found('1', [$page('https://a.example/x', 'A'), $page('javascript:alert(1)'), $page('https://b.example/y', '<b>B</b>'), $page('https://a.example/x', 'A')]),
+        $use('2'), ['type' => 'web_search_tool_result', 'tool_use_id' => '2', 'content' => ['type' => 'web_search_tool_result_error', 'error_code' => 'unavailable']],
+        ['type' => 'text', 'text' => 'It is '], ['type' => 'text', 'text' => 'fine.', 'citations' => [['type' => 'web_search_result_location', 'url' => 'https://b.example/y', 'title' => 'B', 'cited_text' => 'c']]]],
+        ['input_tokens' => 9000, 'output_tokens' => 300, 'server_tool_use' => ['web_search_requests' => 1]])];
+    $r = $g->Chat($app, ['task' => 't', 'search' => true] + $ask());
+    same([['type' => 'web_search_20260318', 'name' => 'web_search', 'max_uses' => 3, 'allowed_callers' => ['direct']]], end($calls)[1]['tools']);
+    same('It is fine.', $r['text'], 'without the words before the search');
+    same([['https://b.example/y', true], ['https://a.example/x', false]], array_map(fn($s) => [$s['url'], $s['cited']], $r['sources']));
+    same([1, 0.052], [$r['searches'], $r['cost_usd']], '9,000 in + 300 out + one search');
+    same([1, 52000], [$g->usage->Recent(1)[0]['searches'], $g->usage->Recent(1)[0]['cost_micros']]);
+    $r = $g->Chat($app, ['task' => 't'] + $ask());
+    ok(!isset(end($calls)[1]['tools']) && !isset($r['sources']), 'no search unless it\'s asked for');
+    $g->Chat($app, ['task' => 't', 'search' => 4] + $ask());
+    same(4, end($calls)[1]['tools'][0]['max_uses']);
+    foreach ([11, -1, 'yes', ['max' => 2]] as $bad)
+        refused(fn() => $g->Chat($app, ['task' => 't', 'search' => $bad] + $ask()), 'bad_request');
+});
+
+test('web search: with a schema the answer is the last text', function () use (&$answers, $ask, $use, $found, $page) {
+    $g = world();
+    $a = agent($g, 'Search JSON', 'medium', 5);
+    $answers[$g->agents->Key($a['id'])] = fn() => [200, sseBlocks([['type' => 'text', 'text' => '{"title":'], $use('1'), $found('1', [$page('https://a.example/')]), ['type' => 'text', 'text' => 'So:'], ['type' => 'text', 'text' => '{"title":"x"}']],
+        ['input_tokens' => 10, 'output_tokens' => 10, 'server_tool_use' => ['web_search_requests' => 1]])];
+    $r = $g->Chat(app($g), ['task' => 't', 'search' => 1, 'schema' => ['type' => 'object', 'properties' => ['title' => ['type' => 'string']]]] + $ask());
+    same([['title' => 'x'], 'https://a.example/'], [$r['data'], $r['sources'][0]['url']]);
+});
+
+test('web search: a paused turn goes on with what came, and every part is paid', function () use (&$answers, &$calls, $ask, $use, $found, $page) {
+    $g = world();
+    $a = agent($g, 'Pausing', 'medium', 5);
+    $app = app($g);
+    $key = $g->agents->Key($a['id']);
+    $n = 0;
+    $part = ['input_tokens' => 1000, 'output_tokens' => 100, 'server_tool_use' => ['web_search_requests' => 1]];
+    $first = [['type' => 'thinking', 'thinking' => '', 'signature' => 'sig'], $use('1'), $found('1', [$page('https://a.example/')]), $use('2', [])];
+    $answers[$key] = function () use (&$n, $first, $part, $found, $page) {
+        return [200, $n++ === 0 ? sseBlocks($first, $part, 'pause_turn') : sseBlocks([$found('2', [$page('https://b.example/')]), ['type' => 'text', 'text' => 'Done.']], $part)];
+    };
+    $r = $g->Chat($app, ['task' => 't', 'search' => true, 'max_tokens' => 2000] + $ask());
+    same(['Done.', 'end', 2, 2, 0.032], [$r['text'], $r['stop'], $r['searches'], count($r['sources']), $r['cost_usd']]);
+    $again = end($calls)[1];
+    same([2, 'assistant', 1900], [count($again['messages']), $again['messages'][1]['role'], $again['max_tokens']]);
+    same(json_encode(array_replace($first, [3 => ['input' => (object)[]] + $first[3]])[3]['input']), json_encode($again['messages'][1]['content'][3]['input']), 'an empty input stays {}');
+    same(array_slice($first, 0, 3), array_slice($again['messages'][1]['content'], 0, 3), 'unchanged');
+
+    // It never ends: given up after RESUMES, and what it cost is counted.
+    $count = count($calls);
+    $answers[$key] = fn() => [200, sseBlocks([$use('1')], $part, 'pause_turn')];
+    same('max_tokens', $g->Chat($app, ['task' => 't', 'search' => true] + $ask())['stop']);
+    same(Claude::RESUMES + 1, count($calls) - $count);
+
+    // It breaks after a part that came: that part is paid all the same.
+    $n = 0;
+    $before = $g->usage->Today('agent_id', $a['id'])['spent'];
+    $answers[$key] = function () use (&$n, $use, $part) {
+        return $n++ === 0 ? [200, sseBlocks([$use('1')], $part, 'pause_turn')] : [400, '{"error":{"type":"invalid_request_error","message":"no"}}'];
+    };
+    refused(fn() => $g->Chat($app, ['task' => 't', 'search' => true] + $ask()), 'bad_request');
+    same(16000, $g->usage->Today('agent_id', $a['id'])['spent'] - $before);
+});
+
+test('web search: held before it\'s sent, said in the approval, and another agent when a key can\'t search', function () use (&$answers, &$calls, $ask) {
+    $prompt = 500;
+    same(Models::Cost('claude-opus-5-5', 4 * $prompt + 60000, 1000) + 30000, Models::Worst('claude-opus-5-5', $prompt, 1000, 3));
+    same(Models::Cost('claude-opus-5-5', $prompt, 1000), Models::Worst('claude-opus-5-5', $prompt, 1000));
+    $g = world();
+    $g->db->SetSetting('confirm_over_micros', 100000);
+    $a = agent($g, 'No search', 'medium', 5, 1);
+    $b = agent($g, 'Can search', 'medium', 5, 2);
+    $app = app($g);
+    $asked = [];
+    $g->whileWaiting = function (int $id) use ($g, &$asked) {
+        $asked[] = $g->approvals->Get($id)['searches'];
+        $g->approvals->Decide($id, true, 'medium');
+    };
+    $answers[$g->agents->Key($a['id'])] = fn() => [400, '{"error":{"type":"invalid_request_error","message":"Web search is not enabled for this organization."}}'];
+    $r = $g->Chat($app, ['task' => 't', 'search' => 2, 'max_tokens' => 1000] + $ask());
+    same([[2], 'Can search'], [$asked, $r['agent']], 'asked by what searches could cost');
+    $g->Chat($app, ['task' => 't', 'max_tokens' => 1000] + $ask());
+    same(1, count($asked), 'the same without searches is under the limit');
+    Models::$abilitiesFor = ['claude-opus-5-5' => ['schema']];
+    try { ok(str_contains(refused(fn() => $g->Chat($app, ['task' => 't', 'search' => 1] + $ask()), 'no_capacity')->getMessage(), 'search the web')); }
+    finally { Models::$abilitiesFor = []; }
+});
+
 test('agents: keys stay in a private file, never in the database or the list', function () {
     global $tmp;
     $g = world();
@@ -690,11 +810,13 @@ test('migration: a version 3 database upgrades with foreign keys on (no REFERENC
     $raw = new SQLite3($file);
     $raw->exec('PRAGMA foreign_keys = ON');
     $raw->exec('DROP TABLE groups; DROP TABLE profiles');
-    $raw->exec('ALTER TABLE agents DROP COLUMN profile_id; ALTER TABLE apps DROP COLUMN group_id; ALTER TABLE apps DROP COLUMN suggestion; ALTER TABLE apps DROP COLUMN suggestion_status; PRAGMA user_version = 3');
+    $raw->exec('ALTER TABLE agents DROP COLUMN profile_id; ALTER TABLE apps DROP COLUMN group_id; ALTER TABLE apps DROP COLUMN suggestion; ALTER TABLE apps DROP COLUMN suggestion_status; ALTER TABLE requests DROP COLUMN searches; ALTER TABLE approvals DROP COLUMN searches; PRAGMA user_version = 3');
     $raw->close();
     new XeAgent\Db($file);
     $raw = new SQLite3($file);
-    same(4, (int)$raw->querySingle('PRAGMA user_version'), 'upgraded');
+    same(XeAgent\Db::VERSION, (int)$raw->querySingle('PRAGMA user_version'), 'upgraded');
+    same(0, $raw->querySingle('SELECT COUNT(searches) FROM requests'));
+    same(0, $raw->querySingle('SELECT COUNT(searches) FROM approvals'));
     same('Default', $raw->querySingle('SELECT name FROM profiles WHERE id = 1'));
     $raw->close();
     @unlink($file);

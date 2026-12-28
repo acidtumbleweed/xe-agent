@@ -13,7 +13,50 @@ final class Claude
 {
     public const URL = 'https://api.anthropic.com/v1/messages';
     public const VERSION = '2023-06-01';
+    /** How often a turn the API paused (a long search) is taken up again. */
+    public const RESUMES = 4;
     public static ?\Closure $transport = null;
+
+    /**
+     * The web search tool, at most $max searches in a turn. Called directly: the version's default runs it from code
+     * in a container, where a paused turn's searches would stop counting towards the maximum.
+     */
+    public static function SearchTool(int $max): array
+    {
+        return ['type' => 'web_search_20260318', 'name' => 'web_search', 'max_uses' => $max, 'allowed_callers' => ['direct']];
+    }
+
+    /**
+     * Send() until the turn is over: the API may pause one that searches. The parts' content and usage are put
+     * together; a ProviderError carries the usage of the parts before it. max_tokens holds for the whole turn.
+     */
+    public static function Turn(string $key, string $model, array $body): array
+    {
+        $content = [];
+        $usage = [];
+        $left = $body['max_tokens'];
+        for ($i = 0; ; $i++)
+        {
+            try
+            {
+                $m = self::Send($key, $model, $body);
+            }
+            catch (ProviderError $e)
+            {
+                $e->usage = $usage;
+                throw $e;
+            }
+            $content = array_merge($content, $m['content']);
+            foreach (['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as $k)
+                $usage[$k] = ($usage[$k] ?? 0) + (int)($m['usage'][$k] ?? 0);
+            $usage['searches'] = ($usage['searches'] ?? 0) + (int)($m['usage']['server_tool_use']['web_search_requests'] ?? 0);
+            $left -= (int)($m['usage']['output_tokens'] ?? 0);
+            if ($m['stop_reason'] !== 'pause_turn' || $i >= self::RESUMES || $left < 1)
+                return ['content' => $content, 'stop_reason' => $m['stop_reason'] === 'pause_turn' ? 'max_tokens' : $m['stop_reason'], 'usage' => $usage] + $m;
+            $body['messages'][] = ['role' => 'assistant', 'content' => $m['content']];
+            $body['max_tokens'] = $left;
+        }
+    }
 
     /**
      * Sends $body (without model/stream) as $model. @return array the finished message: content, stop_reason, usage.
