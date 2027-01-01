@@ -1,5 +1,6 @@
 # On a pushed tag v<version> (the same as phpxe-desktop.json's "version"): the app as one file per architecture,
-# carrying its own PHP, attached to a GitHub release. People download it, make it executable and run it.
+# carrying its own PHP, attached to a GitHub release (the x86_64 runner also makes the Windows files: bin/release.sh).
+# People download it, make it executable and run it.
 #
 # Repository secret PHPXE_SIGNING_KEY (the hex in ~/.config/phpxe-desktop/signing.key) signs the file (<file>.sig);
 # without it the release is unsigned. PHPXE_DESKTOP_TOKEN is only needed if phpxe-desktop is ever private again.
@@ -65,7 +66,14 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          app=$(ls out | grep -v -e '\.sha256$' -e '\.sig$' -e '-fetched-linux-' -e '-system-linux-' | head -1 | sed 's/-linux-.*//')
+          app=$(ls out | grep -v -e '\.sha256$' -e '\.sig$' -e '-fetched-' -e '-system-' -e '-windows-' | head -1 | sed 's/-linux-.*//')
+          windows=""
+          if [ -e "out/$app-windows-x86_64.exe" ]; then
+            windows="
+          **Windows**: \`$app-windows-x86_64.exe\` (x86_64; it needs WebView2, which Windows 11 and updated Windows 10 have).
+          Run it once and it offers to add itself to the Start Menu. Or install phpxe-desktop with its install.ps1 and get
+          it from xe-market."
+          fi
           cat > notes.md <<EOF
           **Download** the file for your computer (\`x86_64\` for most PCs, \`aarch64\` for ARM such as a Raspberry Pi),
           make it executable and run it:
@@ -76,6 +84,7 @@ jobs:
 
           The first time it offers to add itself to your applications menu. It brings its own PHP; it needs a Linux
           desktop with WebKitGTK 4.1 (\`libwebkit2gtk-4.1-0\`, already on Ubuntu 22.04 and later).
+          $windows
 
           Smaller files: \`$app-fetched-linux-…\` has no PHP inside (it uses one already on the computer that fits,
           else downloads one once and shares it between apps), \`$app-system-linux-…\` uses the PHP set up for

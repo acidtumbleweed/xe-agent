@@ -30,7 +30,7 @@ extension (`Db`; the bundled static PHP has no pdo_sqlite). No Composer packages
   /v1/vault/save|load wait like Approvals while `onAsk` opens `/vault?id=`; the waiting call makes a box keypair, the
   window's POST checks the passwords and `box_seal`s {drive, key, lock} to it; the call opens it and NULLs the row.
   Never store a password, the vault key or a save's contents on xe-agent's disk; an app only ever sees its own folder
-  (`apps.slug`, lower-cased). Drives = mounts under /run/media, /media (`Vault::$mounts`/`$root` in tests). Keep the
+  (`apps.slug`, lower-cased). Drives = mounts under /run/media, /media (`Vault::$mounts`/`$root` in tests); on Windows `LetterDrives()` = every letter from D on that holds something, but %SystemDrive% (PHP can't ask which are removable, and external disks often say fixed), paths `E:/`, names `E:` (`$letters` in tests); join a drive and the vault's folder with `Vault::Dir()` only. Keep the
   vault tests green; the client's Vault* methods and the README table in step.
 - **Profiles and groups** = `Groups` (tables `profiles` (1 = Default, never deleted), `groups`, `agents.profile_id`,
   `apps.group_id`/`suggestion`/`suggestion_status`): `Gateway::AgentsFor($app)` = the group's profile's agents (else
@@ -44,7 +44,7 @@ extension (`Db`; the bundled static PHP has no pdo_sqlite). No Composer packages
   `SEARCH` + `SEARCH_TOKENS` per search, read again after each (an estimate, not a limit). With a schema the JSON is the LAST text.
 - **Money** is integer micro-dollars everywhere (`Models::Cost`, rounded up); prices in `Models::CLAUDE` from Anthropic's
   pricing (input excludes cache tokens; cache writes 1.25×; Haiku's long-prompt card over 100K). A new model = an entry
-  there (+ its prices), nothing else. Days = the computer's time zone (`Clock`), budgets reset at local midnight.
+  there (+ its prices), nothing else. Days = the computer's time zone (`Clock`), budgets reset at local midnight. On Windows PHP can't ask the zone (it says UTC): `Clock::Windows()` reads the registry with reg.exe (`TimeZoneKeyName` → `WINDOWS_ZONES`, CLDR's names; unknown = the offset in force, `+05:30`), kept an hour in the data folder's zone.txt (`$zoneFile`; `$registry` in tests).
 - **Claude calls** (`Claude::Turn` → `Send`): raw HTTP, always streamed (`Sse` puts it back together), `thinking: adaptive`,
   `output_config.effort` = the agent's level, `format` json_schema for `schema`. No server-side `fallbacks` (costs
   stay exact); a refusal is `stop: refusal`. Apps' messages are provider-neutral (`Gateway::Body`): keep the /v1
@@ -55,6 +55,7 @@ extension (`Db`; the bundled static PHP has no pdo_sqlite). No Composer packages
   request via `Gateway::$afterRequest`); a new waiting app also gets a notification.
 - **Client** for PHP apps = `client/XeAgent.php` (one file apps copy; needs phpxe-desktop's `LocalApi`). Keep it in step
   with the API and the README table.
-- Tests (must stay green): `composer test` (tests/run.php: temp database, `Claude::$transport` fakes the API, `Clock::$now`
+- **Both systems**: Linux and Windows (release files = xe-deploy's template, which makes the Windows files too; composer scripts say `@php`; nothing may need a shell, /proc or POSIX file modes: 0600 is asked for and Windows' profile folder does the rest).
+- Tests (must stay green, on Windows too): `composer test` (tests/run.php: temp database, `Claude::$transport` fakes the API, `Clock::$now`
   / `$zone` fixed). Browser checks: README "Working on it" + Playwright. The built app: `phpxe-desktop build . --mode
   system -o /tmp/x`, run with `--background` under xvfb-run + dbus-launch, then a PHP script with the client.

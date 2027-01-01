@@ -21,9 +21,21 @@ use XeAgent\VaultDesk;
 
 require __DIR__ . '/../vendor/autoload.php';
 
-$tmp = sys_get_temp_dir() . '/xe-agent-test-' . getmypid();
+// Forward slashes on Windows too: the fake /proc/mounts text below is split on spaces and reads \123 as an octal escape.
+$tmp = str_replace('\\', '/', sys_get_temp_dir()) . '/xe-agent-test-' . getmypid();
 @mkdir($tmp, 0700, true);
-register_shutdown_function(fn() => exec('rm -rf ' . escapeshellarg($tmp)));
+function rm_rf(string $path): void
+{
+    if (is_dir($path) && !is_link($path))
+    {
+        foreach (array_diff(scandir($path) ?: [], ['.', '..']) as $f)
+            rm_rf("$path/$f");
+        @rmdir($path);
+    }
+    else
+        @unlink($path);
+}
+register_shutdown_function(fn() => rm_rf($tmp));
 Clock::$zone = 'America/New_York';
 Clock::$now = strtotime('2026-12-05 15:00:00 UTC');
 
@@ -495,7 +507,8 @@ test('agents: keys stay in a private file, never in the database or the list', f
     ok(!str_contains(json_encode($g->agents->List()), 'secret'), 'not in the list');
     $files = glob("$tmp/w*/keys.json");
     $file = end($files);
-    same('600', substr(sprintf('%o', fileperms($file)), -3));
+    if (PHP_OS_FAMILY !== 'Windows') // there the profile folder's own permissions keep it private
+        same('600', substr(sprintf('%o', fileperms($file)), -3));
     $g->agents->Save(['name' => 'Opus', 'model' => 'claude-opus-5-5', 'effort' => 'low', 'budget_usd' => '3.5'], $a['id']);
     same('sk-ant-secret-key-aaaaaaaaaaaaaaaaaa', $g->agents->Key($a['id']), 'kept when not given');
     same(3_500_000, $g->agents->Get($a['id'])['budget_micros']);
@@ -629,6 +642,7 @@ function drives(): array
     $root = "$tmp/drives$n";
     foreach (['red', 'blue'] as $d)
         @mkdir("$root/run/media/me/$d", 0700, true);
+    Vault::$letters = null;
     Vault::$root = $root;
     Vault::$mounts = "/dev/sdb1 $root/run/media/me/red vfat rw 0 0\n/dev/sdc1 $root/run/media/me/blue ext4 rw 0 0\n/dev/sda1 / ext4 rw 0 0\n";
     Vault::$ops = 1;
@@ -799,6 +813,55 @@ test('vault through xe-agent: the window opens it, the app gets only its own ite
     try { $desk->Delete($red, 'com.example.tube', 'keys', 'correct horse battery'); ok(false, 'a locked one without its password'); } catch (\RuntimeException) { }
     $desk->Delete($red, 'com.example.tube', 'keys', 'correct horse battery', 'only for this one');
     same(['backup'], array_column($desk->Overview()[0]['items'], 'name'));
+});
+
+test('Windows: drives are the letters that hold something, named by letter, with one separator to the vault', function () {
+    global $tmp;
+    [$red] = drives();
+    $key = Vault::Create($red, 'correct horse battery');
+    try
+    {
+        Vault::$letters = ["$tmp/no-such-drive/", "$red/"];
+        $found = Vault::Drives();
+        same(["$red/"], array_column($found, 'path'));
+        ok($found[0]['vault'] && $found[0]['writable'], 'the vault is found through a path ending in a slash');
+        same("$red/", Vault::Drive("$red/"));
+        same("$red/xe-vault", Vault::Dir("$red/"));
+        same('E:/xe-vault', Vault::Dir('E:/'));
+        same('E:/xe-vault', Vault::Dir('E:\\'));
+        same('E:', Vault::Place('e:/')['name']);
+        same(strlen($key), strlen(Vault::Open("$red/", 'correct horse battery')));
+    }
+    finally { Vault::$letters = null; }
+});
+
+test('Windows: the time zone comes from the registry, by name, else by the offset now; kept an hour', function () {
+    global $tmp;
+    $text = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation\r\n    Bias    REG_DWORD    0x12c\r\n    ActiveTimeBias    REG_DWORD    0xf0\r\n    TimeZoneKeyName    REG_SZ    Eastern Standard Time\r\n";
+    same(['Eastern Standard Time', 240], Clock::ParseRegistry($text));
+    same(['India Standard Time', -330], Clock::ParseRegistry("ActiveTimeBias    REG_DWORD    0xfffffeb6\r\nTimeZoneKeyName    REG_SZ    India Standard Time\r\n"));
+    same(null, Clock::ParseRegistry('ERROR: Access is denied.'));
+    foreach (Clock::WINDOWS_ZONES as $name => $zone)
+        ok(in_array($zone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true), "$name → $zone isn't a zone PHP knows");
+    try
+    {
+        Clock::$zoneFile = "$tmp/zone.txt";
+        Clock::$registry = fn() => ['Eastern Standard Time', 240];
+        same('America/New_York', Clock::Windows());
+        Clock::$registry = fn() => ['Pacific Standard Time', 480];
+        same('America/New_York', Clock::Windows(), 'kept');
+        unlink("$tmp/zone.txt");
+        same('America/Los_Angeles', Clock::Windows());
+        Clock::$zoneFile = null;
+        Clock::$registry = fn() => ['Some Future Time', -330];
+        same('+05:30', Clock::Windows(), 'an unknown name = the offset in force');
+        same('2026-12-05 20:30', (new DateTimeImmutable('@' . strtotime('2026-12-05 15:00 UTC')))->setTimezone(new DateTimeZone('+05:30'))->format('Y-m-d H:i'));
+        Clock::$registry = fn() => ['Some Future Time', 240];
+        same('-04:00', Clock::Windows());
+        Clock::$registry = fn() => null;
+        same(null, Clock::Windows());
+    }
+    finally { Clock::$registry = null; Clock::$zoneFile = null; }
 });
 
 test('migration: a version 3 database upgrades with foreign keys on (no REFERENCES on added columns)', function () {

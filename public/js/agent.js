@@ -193,7 +193,7 @@ const views = {
     const day = (t) => t.replace('T', ' ').replace(/:\d\dZ$/, ' UTC');
     const size = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.ceil(n / 1024) + ' KB' : n + ' B');
     main.innerHTML = `<h2>Drive vault</h2>
-      <p class="muted">One encrypted vault on a removable drive that every xe app can keep things in: settings to move to another computer, keys, anything. Each time an app saves or loads, xe-agent asks you for the vault's password in its own window; the app never sees it. An item can also have a password of its own. Names, dates and sizes can be read without a password; what's inside can't.</p>
+      <p class="muted">One encrypted vault on a drive you plug in that every xe app can keep things in: settings to move to another computer, keys, anything. Each time an app saves or loads, xe-agent asks you for the vault's password in its own window; the app never sees it. An item can also have a password of its own. Names, dates and sizes can be read without a password; what's inside can't.</p>
       ${d.waiting.length ? `<div class="box"><h3>Waiting for you</h3><ul class="list">${d.waiting.map((r) => `<li><span class="grow"><b>${h(r.app_name)}</b> wants to ${r.kind === 'save' ? 'save' : 'load'} <span class="mono small">${h(r.name)}</span></span>
         <button type="button" class="primary" data-vault-req="${r.id}">Open</button></li>`).join('')}</ul></div>` : ''}
       ${d.drives.length ? d.drives.map((x, i) => `<div class="box vault-drive" data-drive="${i}"><h3>💾 ${h(x.name)}</h3><p class="small muted mono" style="margin:-6px 0 10px;overflow-wrap:anywhere">${h(x.path)}</p>
@@ -208,7 +208,7 @@ const views = {
         : x.writable ? `<p class="muted">No vault on this drive yet.</p><form data-vault-create="${i}">${pw('password', 'A password for it', `minlength="${d.min_password}"`)}${pw('password2', 'The same again')}<button type="submit" class="primary">Make a vault here</button></form>
             <p class="small muted">At least ${d.min_password} characters. Nothing can open the vault without it, so keep it somewhere safe too.</p>`
           : '<p class="muted">This drive can\'t be written.</p>'}</div>`).join('')
-        : '<div class="box"><p class="muted">No removable drive is plugged in. Plug one in (it shows up under /run/media or /media) and look again.</p><button type="button" data-view="vault">Look again</button></div>'}`;
+        : '<div class="box"><p class="muted">No drive for a vault is here. Plug one in and look again (Linux: it shows up under /run/media or /media; Windows: any drive but the one Windows is on).</p><button type="button" data-view="vault">Look again</button></div>'}`;
     const drive = (i) => d.drives[parseInt(i, 10)];
     const done = async (text) => { toast(text); show('vault'); };
     main.querySelectorAll('[data-vault-create]').forEach((f) => f.addEventListener('submit', async (e) => {

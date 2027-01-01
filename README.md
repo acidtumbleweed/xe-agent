@@ -74,7 +74,7 @@ xe-agent opens a window of its own (always on top) where you pick the drive and 
 item can have a **password of its own** too; opening it then needs both. The app never sees a password, the vault's
 key or another app's items, and you're asked every time.
 
-**Drive vault** in the window lists the drives plugged in (under `/run/media` and `/media`) and, on each vault, every
+**Drive vault** in the window lists the drives plugged in (Linux: under `/run/media` and `/media`; Windows: every drive letter from D on but the one Windows is on) and, on each vault, every
 app's items (delete one with the password, and its own when it has one). Make a vault there, or let the first app that
 saves make one; change its password there (the items stay as they are).
 

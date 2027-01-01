@@ -33,15 +33,19 @@ final class Vault
     public static ?string $mounts = null;
     /** Tests: where /run/media and /media are. */
     public static string $root = '';
+    /** Tests: the folders to take for Windows' drive letters (each "X:/" there). */
+    public static ?array $letters = null;
 
     // region drives
 
     /**
-     * Removable drives and other mounted media (mount points under /run/media/<user>, /media/<user> and /media):
-     * [{path, name, writable, vault (bool), id (the vault's, or '')}].
+     * Removable drives and other mounted media: [{path, name, writable, vault (bool), id (the vault's, or '')}].
+     * Linux: mount points under /run/media/<user>, /media/<user> and /media. Windows: `LetterDrives()`.
      */
     public static function Drives(): array
     {
+        if (self::$letters !== null || (self::$mounts === null && PHP_OS_FAMILY === 'Windows'))
+            return self::LetterDrives();
         $text = self::$mounts ?? (string)@file_get_contents('/proc/mounts');
         $out = [];
         foreach (preg_split('~\R~', $text) as $line)
@@ -58,10 +62,33 @@ final class Vault
         return array_values($out);
     }
 
+    /**
+     * Windows: every drive letter from D on that has something in it, but the one Windows is on (%SystemDrive%).
+     * PHP can't ask which drives are removable, and an external disk often says it's fixed anyway, so any other
+     * drive counts: a USB stick, an external disk, a second partition. Paths are "E:/", names "E:".
+     */
+    public static function LetterDrives(): array
+    {
+        $system = strtoupper(substr((string)(getenv('SystemDrive') ?: 'C:'), 0, 1));
+        $roots = self::$letters ?? array_map(fn($l) => "$l:/", array_filter(range('D', 'Z'), fn($l) => $l !== $system));
+        $out = [];
+        foreach ($roots as $root)
+            if (@is_dir($root))
+                $out[] = self::Place($root);
+        return $out;
+    }
+
     public static function Place(string $path): array
     {
         $head = self::Head($path);
-        return ['path' => $path, 'name' => basename($path), 'writable' => is_writable($path), 'vault' => $head !== null, 'id' => $head['id'] ?? ''];
+        $name = preg_match('~^([A-Za-z]:)[/\\\\]?$~', $path, $m) ? strtoupper($m[1]) : basename($path);
+        return ['path' => $path, 'name' => $name, 'writable' => is_writable($path), 'vault' => $head !== null, 'id' => $head['id'] ?? ''];
+    }
+
+    /** The vault's folder on a drive ("E:/" and "/run/media/me/stick" alike: one separator). */
+    public static function Dir(string $drive): string
+    {
+        return rtrim($drive, '/\\') . '/' . self::FOLDER;
     }
 
     /** A drive the person or an app named: it must be one of Drives(). */
@@ -76,7 +103,7 @@ final class Vault
     /** vault.json, or null when the drive has no vault. Throws when it's there but damaged. */
     public static function Head(string $drive): ?array
     {
-        $file = "$drive/" . self::FOLDER . '/vault.json';
+        $file = self::Dir($drive) . '/vault.json';
         if (!is_file($file))
             return null;
         $h = json_decode((string)@file_get_contents($file, false, null, 0, 100_000), true);
@@ -99,7 +126,7 @@ final class Vault
             throw new \RuntimeException('That drive has a vault already: open it with its password.');
         if (!is_writable($drive))
             throw new \RuntimeException('That drive can\'t be written (is it read-only?).');
-        $dir = "$drive/" . self::FOLDER;
+        $dir = self::Dir($drive);
         @mkdir($dir, 0700, true);
         $key = random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES);
         $head = ['format' => self::FORMAT, 'id' => bin2hex(random_bytes(8)), 'created' => gmdate('Y-m-d\TH:i:s\Z', Clock::Now())]
@@ -131,7 +158,7 @@ final class Vault
         $h = self::Head($drive);
         $h = array_merge($h, self::Wrap($key, $new), ['changed' => gmdate('Y-m-d\TH:i:s\Z', Clock::Now())]);
         sodium_memzero($key);
-        self::Put("$drive/" . self::FOLDER . '/vault.json', json_encode($h, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n", true);
+        self::Put(self::Dir($drive) . '/vault.json', json_encode($h, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n", true);
     }
 
     private static function Wrap(string $key, string $password): array
@@ -173,13 +200,13 @@ final class Vault
 
     private static function File(string $drive, string $app, string $name): string
     {
-        return "$drive/" . self::FOLDER . '/' . self::CheckApp($app) . '/' . self::CheckName($name) . '.xev';
+        return self::Dir($drive) . '/' . self::CheckApp($app) . '/' . self::CheckName($name) . '.xev';
     }
 
     /** What the vault holds (every app's, or one app's): [{app, name, label, saved, bytes, locked}], newest first. */
     public static function Items(string $drive, ?string $app = null): array
     {
-        $base = "$drive/" . self::FOLDER;
+        $base = self::Dir($drive);
         $out = [];
         $apps = $app !== null ? [self::CheckApp($app)] : array_filter(@scandir($base) ?: [], fn($f) => $f[0] !== '.' && is_dir("$base/$f"));
         foreach ($apps as $a)

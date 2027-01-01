@@ -56,6 +56,7 @@ require __DIR__ . '/../vendor/autoload.php';
 $desktop = Desktop::IsDesktop();
 $dataDir = $desktop ? Desktop::DataDir() : (getenv('XEAGENT_DATA') ?: __DIR__ . '/../storage/data');
 @mkdir($dataDir, 0700, true);
+Clock::$zoneFile = "$dataDir/zone.txt"; // Windows: what the registry said, kept an hour (Clock::Windows)
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $path = (string)parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);

@@ -16,8 +16,8 @@
         "psr-4": { "XeAgent\\": "src/" }
     },
     "scripts": {
-        "build": "phpxe build pages build --config=phpxe.json --format=php",
-        "test": "php tests/run.php"
+        "build": "@php vendor/bin/phpxe build pages build --config=phpxe.json --format=php",
+        "test": "@php tests/run.php"
     },
     "minimum-stability": "dev",
     "prefer-stable": true
