@@ -163,6 +163,20 @@ server's `pid`) under the `XDG_RUNTIME_DIR` you give the app.
 Releases: push a tag `v<version>` (the same as `phpxe-desktop.json`'s version); GitHub Actions builds and signs the
 file (`.github/workflows/release.yml`, `bin/release.sh`).
 
+## On Windows
+
+xe-agent runs the same way (`xe-agent-windows-x86_64.exe`, from xe-market): an icon in the notification area, started
+at sign-in, apps reaching it through phpxe-desktop's local API. What differs:
+
+- **Days** follow Windows' time zone, read from the registry (PHP itself only knows UTC there) and checked again every
+  hour, so budgets reset at your local midnight.
+- **The drive vault** offers every drive letter from D on that holds something, except the drive Windows is on. Windows
+  doesn't tell PHP which drives are removable, and external disks often call themselves fixed, so a second internal
+  partition is offered too: pick the drive you mean.
+- **Keys** (`keys.json`) are private because your profile folder is; there are no file modes to set.
+- xe-agent calls its provider with its own PHP. A firewall that decides per program has to allow it, or calls to the
+  provider fail: see [phpxe-desktop's Windows guide](https://github.com/acidtumbleweed/phpxe-desktop/blob/main/docs/WINDOWS.md#security-software).
+
 ## Where things are
 
 | Path | |
